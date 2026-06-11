@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/telekom/sparrow/pkg/checks"
@@ -33,6 +34,8 @@ type client struct {
 	config Config
 	// client is the http client used to interact with the gitlab instance
 	client *http.Client
+	// branchMu guards lazy resolution of the default branch
+	branchMu sync.Mutex
 }
 
 // Config contains the configuration for the gitlab client
@@ -58,24 +61,47 @@ func (e apiError) Error() string {
 	return fmt.Sprintf("gitlab API sent an unexpected status code (%d) with the following error message: %s", e.code, e.message)
 }
 
-// New creates a new gitlab client
+// New creates a new gitlab client.
+// If no branch is configured, the default branch is resolved lazily on first
+// use (see branchName) rather than during construction, so that a slow or
+// unreachable GitLab instance cannot block sparrow startup.
 func New(cfg Config) remote.Interactor {
-	c := &client{
+	return &client{
 		config: cfg,
 		client: &http.Client{
 			Timeout: 30 * time.Second,
 		},
 	}
-	if c.config.Branch == "" {
-		c.config.Branch = c.fetchDefaultBranch()
+}
+
+// branchName returns the branch to operate on. If no branch was configured it
+// resolves the repository's default branch from GitLab using the caller's
+// context (so the call is cancellable). The resolved value is cached only on
+// success, so a transient connectivity problem does not permanently pin the
+// client to a possibly-wrong fallback branch.
+func (c *client) branchName(ctx context.Context) (string, error) {
+	c.branchMu.Lock()
+	defer c.branchMu.Unlock()
+	if c.config.Branch != "" {
+		return c.config.Branch, nil
 	}
-	return c
+	branch, err := c.fetchDefaultBranch(ctx)
+	if err != nil {
+		return "", err
+	}
+	c.config.Branch = branch
+	return branch, nil
 }
 
 // FetchFiles fetches the files from the global targets repository from the configured gitlab repository
 func (c *client) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) {
 	log := logger.FromContext(ctx)
-	fl, err := c.fetchFileList(ctx)
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return nil, err
+	}
+	fl, err := c.fetchFileList(ctx, branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to fetch files", "error", err)
 		return nil, err
@@ -83,7 +109,7 @@ func (c *client) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) 
 
 	var result []checks.GlobalTarget
 	for _, f := range fl {
-		gl, err := c.fetchFile(ctx, f)
+		gl, err := c.fetchFile(ctx, f, branch)
 		if err != nil {
 			log.ErrorContext(ctx, "Failed fetching files", "error", err)
 			return nil, err
@@ -95,7 +121,7 @@ func (c *client) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) 
 }
 
 // fetchFile fetches the file from the global targets repository from the configured gitlab repository
-func (c *client) fetchFile(ctx context.Context, f string) (checks.GlobalTarget, error) {
+func (c *client) fetchFile(ctx context.Context, f, branch string) (checks.GlobalTarget, error) {
 	log := logger.FromContext(ctx).With("file", f)
 	var res checks.GlobalTarget
 	// URL encode the name
@@ -118,7 +144,7 @@ func (c *client) fetchFile(ctx context.Context, f string) (checks.GlobalTarget, 
 	req.Header.Add("PRIVATE-TOKEN", c.config.Token)
 	req.Header.Add("Content-Type", "application/json")
 	query := req.URL.Query()
-	query.Add("ref", c.config.Branch)
+	query.Add("ref", branch)
 	req.URL.RawQuery = query.Encode()
 
 	resp, err := c.client.Do(req)
@@ -148,7 +174,7 @@ func (c *client) fetchFile(ctx context.Context, f string) (checks.GlobalTarget, 
 
 // fetchFileList fetches the filenames from the global targets repository from the configured gitlab repository,
 // so they may be fetched individually
-func (c *client) fetchFileList(ctx context.Context) ([]string, error) {
+func (c *client) fetchFileList(ctx context.Context, branch string) ([]string, error) {
 	log := logger.FromContext(ctx)
 	log.DebugContext(ctx, "Preparing to fetch file list from gitlab")
 
@@ -163,7 +189,7 @@ func (c *client) fetchFileList(ctx context.Context) ([]string, error) {
 	query.Set("order_by", "id")
 	query.Set("sort", "asc")
 
-	query.Set("ref", c.config.Branch)
+	query.Set("ref", branch)
 	reqUrl.RawQuery = query.Encode()
 
 	return c.fetchNextFileList(ctx, reqUrl.String())
@@ -235,9 +261,14 @@ func (c *client) PutFile(ctx context.Context, file remote.File) error { //nolint
 	log := logger.FromContext(ctx)
 	log.DebugContext(ctx, "Registering sparrow instance to gitlab")
 
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return err
+	}
 	// chose method based on whether the registration has already happened
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(c.config.Branch)
+	b, err := file.Serialize(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err
@@ -280,9 +311,14 @@ func (c *client) PostFile(ctx context.Context, file remote.File) error { //nolin
 	log := logger.FromContext(ctx)
 	log.DebugContext(ctx, "Posting registration file to gitlab")
 
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return err
+	}
 	// chose method based on whether the registration has already happened
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(c.config.Branch)
+	b, err := file.Serialize(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err
@@ -328,8 +364,13 @@ func (c *client) DeleteFile(ctx context.Context, file remote.File) error { //nol
 	}
 
 	log.DebugContext(ctx, "Deleting file from gitlab")
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return err
+	}
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(c.config.Branch)
+	b, err := file.Serialize(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err
@@ -378,9 +419,12 @@ type branch struct {
 	Default bool `json:"default"`
 }
 
-// fetchDefaultBranch fetches the default branch from the gitlab API
-func (c *client) fetchDefaultBranch() string {
-	ctx := context.Background()
+// fetchDefaultBranch fetches the default branch from the gitlab API.
+// A connectivity or API error is returned to the caller so it can be retried,
+// rather than silently falling back to a possibly-wrong branch. The fallback
+// branch is only used when GitLab responds successfully but reports no default
+// branch.
+func (c *client) fetchDefaultBranch(ctx context.Context) (name string, err error) {
 	log := logger.FromContext(ctx).With("gitlab", c.config.BaseURL)
 
 	log.DebugContext(ctx, "No branch configured, fetching default branch")
@@ -392,7 +436,7 @@ func (c *client) fetchDefaultBranch() string {
 	)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
-		return fallbackBranch
+		return "", err
 	}
 
 	req.Header.Add("PRIVATE-TOKEN", c.config.Token)
@@ -401,7 +445,7 @@ func (c *client) fetchDefaultBranch() string {
 	resp, err := c.client.Do(req)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to fetch branches", "error", err)
-		return fallbackBranch
+		return "", err
 	}
 
 	defer func() {
@@ -410,25 +454,24 @@ func (c *client) fetchDefaultBranch() string {
 
 	if resp.StatusCode != http.StatusOK {
 		log.ErrorContext(ctx, "Failed to fetch branches", "status", resp.Status)
-		return fallbackBranch
+		return "", toError(resp)
 	}
 
 	var branches []branch
-	err = json.NewDecoder(resp.Body).Decode(&branches)
-	if err != nil {
+	if err = json.NewDecoder(resp.Body).Decode(&branches); err != nil {
 		log.ErrorContext(ctx, "Failed to decode branches", "error", err)
-		return fallbackBranch
+		return "", err
 	}
 
 	for _, b := range branches {
 		if b.Default {
 			log.DebugContext(ctx, "Successfully fetched default branch", "branch", b.Name)
-			return b.Name
+			return b.Name, nil
 		}
 	}
 
 	log.WarnContext(ctx, "No default branch found, using fallback", "fallback", fallbackBranch)
-	return fallbackBranch
+	return fallbackBranch, nil
 }
 
 // toError reads the error response from the gitlab API

@@ -104,7 +104,7 @@ func Test_gitlab_fetchFileList(t *testing.T) {
 				},
 				client: http.DefaultClient,
 			}
-			got, err := g.fetchFileList(context.Background())
+			got, err := g.fetchFileList(context.Background(), fallbackBranch)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("FetchFiles() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -511,6 +511,7 @@ func TestClient_fetchDefaultBranch(t *testing.T) {
 		name     string
 		code     int
 		want     string
+		wantErr  bool
 		response any
 	}{
 		{
@@ -540,7 +541,7 @@ func TestClient_fetchDefaultBranch(t *testing.T) {
 			},
 		},
 		{
-			name: "success - multiple branches without default",
+			name: "success - multiple branches without default falls back",
 			code: http.StatusOK,
 			want: fallbackBranch,
 			response: []branch{
@@ -555,14 +556,14 @@ func TestClient_fetchDefaultBranch(t *testing.T) {
 			},
 		},
 		{
-			name: "failure - API error",
-			code: http.StatusInternalServerError,
-			want: fallbackBranch,
+			name:    "failure - API error returns error, no fallback",
+			code:    http.StatusInternalServerError,
+			wantErr: true,
 		},
 		{
-			name: "failure - invalid response",
-			code: http.StatusOK,
-			want: fallbackBranch,
+			name:    "failure - invalid response returns error, no fallback",
+			code:    http.StatusOK,
+			wantErr: true,
 			response: struct {
 				Invalid bool `json:"invalid"`
 			}{
@@ -590,12 +591,82 @@ func TestClient_fetchDefaultBranch(t *testing.T) {
 			}
 			httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1/repository/branches", resp)
 
-			got := g.fetchDefaultBranch()
-			if got != tt.want {
+			got, err := g.fetchDefaultBranch(context.Background())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("(*client).fetchDefaultBranch() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
 				t.Errorf("(*client).fetchDefaultBranch() got = %v, want %v", got, tt.want)
 			}
 		})
 	}
+}
+
+// TestClient_branchName verifies the lazy default-branch resolution: a
+// configured branch short-circuits without any HTTP call, a failed resolution
+// is not cached (so it can be retried), and a successful resolution is cached.
+func TestClient_branchName(t *testing.T) {
+	t.Run("configured branch short-circuits without HTTP", func(t *testing.T) {
+		httpmock.Activate()
+		defer httpmock.DeactivateAndReset()
+
+		c := &client{
+			config: Config{BaseURL: "http://test", ProjectID: 1, Token: "test", Branch: "configured"},
+			client: http.DefaultClient,
+		}
+
+		got, err := c.branchName(context.Background())
+		if err != nil || got != "configured" {
+			t.Fatalf("branchName() = %q, %v; want \"configured\", nil", got, err)
+		}
+		if calls := httpmock.GetTotalCallCount(); calls != 0 {
+			t.Fatalf("expected no HTTP calls for a configured branch, got %d", calls)
+		}
+	})
+
+	t.Run("resolves lazily, caches only on success", func(t *testing.T) {
+		httpmock.Activate()
+		defer httpmock.DeactivateAndReset()
+
+		c := &client{
+			config: Config{BaseURL: "http://test", ProjectID: 1, Token: "test"},
+			client: http.DefaultClient,
+		}
+
+		// First attempt fails: must return an error and must NOT cache a branch.
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1/repository/branches",
+			httpmock.NewStringResponder(http.StatusInternalServerError, ""))
+		if _, err := c.branchName(context.Background()); err == nil {
+			t.Fatal("expected error from failed branch resolution")
+		}
+		if c.config.Branch != "" {
+			t.Fatalf("branch must not be cached after a failure, got %q", c.config.Branch)
+		}
+
+		// Recovery: a successful response is cached.
+		resp, err := httpmock.NewJsonResponder(http.StatusOK, []branch{{Name: "develop", Default: true}})
+		if err != nil {
+			t.Fatalf("error creating mock response: %v", err)
+		}
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1/repository/branches", resp)
+
+		got, err := c.branchName(context.Background())
+		if err != nil || got != "develop" {
+			t.Fatalf("branchName() = %q, %v; want \"develop\", nil", got, err)
+		}
+		if c.config.Branch != "develop" {
+			t.Fatalf("branch must be cached after success, got %q", c.config.Branch)
+		}
+
+		// A subsequent call uses the cached value, issuing no further HTTP calls.
+		callsBefore := httpmock.GetTotalCallCount()
+		if _, err := c.branchName(context.Background()); err != nil {
+			t.Fatalf("branchName() unexpected error: %v", err)
+		}
+		if calls := httpmock.GetTotalCallCount(); calls != callsBefore {
+			t.Fatalf("cached branch should not trigger another HTTP call, got %d extra", calls-callsBefore)
+		}
+	})
 }
 
 func Test_client_fetchNextFileList(t *testing.T) {

@@ -23,6 +23,12 @@ var _ TargetManager = (*manager)(nil)
 
 const shutdownTimeout = 30 * time.Second
 
+// fetchTimeout is an upper bound on a single target-refresh operation.
+// FetchFiles issues one request per registered target sequentially, so without
+// a bound a slow backend could keep a refresh running for an arbitrarily long
+// time. This is a safety backstop on top of the per-request client timeout.
+const fetchTimeout = 2 * time.Minute
+
 // manager implements the TargetManager interface
 type manager struct {
 	// targets contains the current global targets
@@ -105,7 +111,9 @@ func (t *manager) Reconcile(ctx context.Context) error {
 			log.InfoContext(ctx, "Target manager reconciliation stopped")
 			return nil
 		case <-checkTimer.C:
-			err := t.refreshTargets(ctx)
+			fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+			err := t.refreshTargets(fctx)
+			cancel()
 			if err != nil {
 				log.WarnContext(ctx, "Failed to get global targets", "error", err)
 			}
@@ -230,21 +238,29 @@ func (t *manager) update(ctx context.Context) error {
 // If the targets were changed, it notifies the sparrow instance
 func (t *manager) refreshTargets(ctx context.Context) error {
 	log := logger.FromContext(ctx)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var healthyTargets []checks.GlobalTarget
+
+	// The remote fetch is performed WITHOUT holding the lock so that a slow or
+	// unreachable backend cannot block GetTargets or Shutdown, which would
+	// otherwise stall the sparrow's main loop until the network call returns.
 	targets, err := t.interactor.FetchFiles(ctx)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to update global targets", "error", err)
+		// The previously known targets are retained on error.
 		return err
 	}
 
+	// Snapshot the registration state for the self-discovery check below.
+	t.mu.RLock()
+	registered := t.registered
+	t.mu.RUnlock()
+
+	var healthyTargets []checks.GlobalTarget
+	foundSelf := false
 	// filter unhealthy targets - this may be removed in the future
 	for _, target := range targets {
-		if !t.registered && target.Url == fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name) {
+		if !registered && target.Url == fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name) {
 			log.DebugContext(ctx, "Found self as global target", "lastSeenMinsAgo", time.Since(target.LastSeen).Minutes())
-			t.registered = true
-			t.metrics.registered.Set(1)
+			foundSelf = true
 		}
 
 		if t.cfg.UnhealthyThreshold == 0 {
@@ -259,12 +275,17 @@ func (t *manager) refreshTargets(ctx context.Context) error {
 		healthyTargets = append(healthyTargets, target)
 	}
 
-	// Check if targets have changed
-	oldTargets := t.targets
-	targetsChanged := t.targetsHaveChanged(oldTargets, healthyTargets)
-
+	// Only the in-memory state swap is guarded by the lock.
+	t.mu.Lock()
+	if foundSelf && !t.registered {
+		t.registered = true
+		t.metrics.registered.Set(1)
+	}
+	targetsChanged := t.targetsHaveChanged(t.targets, healthyTargets)
 	t.targets = healthyTargets
-	log.DebugContext(ctx, "Updated global targets", "targets", len(t.targets))
+	t.mu.Unlock()
+
+	log.DebugContext(ctx, "Updated global targets", "targets", len(healthyTargets))
 
 	// Signal targets changed if there was a change and channel is available
 	if targetsChanged && t.targetsChanged != nil {
