@@ -7,6 +7,7 @@ package sparrow
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,4 +315,79 @@ func TestSparrow_enrichTargets(t *testing.T) {
 			assert.Equal(t, tt.expected, got)
 		})
 	}
+}
+
+// TestSparrow_deletedProbe_isForgotten is a regression test for the bug where a deleted
+// probe was never removed from checks because runtimeConfig was stored as the enriched
+// config (containing the probe's URL) instead of the base config.
+//
+// Flow:
+//  1. A base runtime config arrives via cRuntime; it is enriched with global targets [A, B, C]
+//     and the BASE config is stored in runtimeConfig.
+//  2. Probe C is deleted – it disappears from GetTargets().
+//  3. cTargets fires; re-enrichment starts from the BASE config → C is NOT appended.
+func TestSparrow_deletedProbe_isForgotten(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	probeA := "https://probe-a.sparrow.de"
+	probeB := "https://probe-b.sparrow.de"
+	probeC := "https://probe-c.sparrow.de" // this probe will be "deleted"
+
+	mock := &managermock.MockTargetManager{
+		Targets: []checks.GlobalTarget{
+			{Url: probeA, LastSeen: now},
+			{Url: probeB, LastSeen: now},
+			{Url: probeC, LastSeen: now},
+		},
+	}
+
+	baseConfig := runtime.Config{
+		Health: &health.Config{
+			Targets:  []string{"https://static.example.com"},
+			Interval: time.Second,
+			Timeout:  5 * time.Second,
+		},
+	}
+
+	s := &Sparrow{
+		tarMan:      mock,
+		config:      &config.Config{SparrowName: "sparrow.com"},
+		configMutex: sync.RWMutex{},
+	}
+
+	// Simulate what the cRuntime handler now does (after the fix):
+	// store BASE config, then enrich separately.
+	s.configMutex.Lock()
+	s.runtimeConfig = baseConfig
+	s.configMutex.Unlock()
+	_ = s.enrichTargets(context.Background(), baseConfig) // enriched result used by Reconcile
+
+	// Verify runtimeConfig holds the BASE config, not the enriched one.
+	s.configMutex.RLock()
+	stored := s.runtimeConfig
+	s.configMutex.RUnlock()
+
+	assert.Equal(t, baseConfig.Health.Targets, stored.Health.Targets,
+		"runtimeConfig must store the base config targets, not the enriched ones")
+
+	// Simulate probe C being deleted: remove it from global targets.
+	mock.Targets = []checks.GlobalTarget{
+		{Url: probeA, LastSeen: now},
+		{Url: probeB, LastSeen: now},
+	}
+
+	// Simulate cTargets handler: re-enrich from the stored runtimeConfig.
+	s.configMutex.RLock()
+	cfgForReapply := s.runtimeConfig
+	s.configMutex.RUnlock()
+
+	enrichedAfterDeletion := s.enrichTargets(context.Background(), cfgForReapply)
+
+	assert.NotContains(t, enrichedAfterDeletion.Health.Targets, probeC,
+		"deleted probe must not appear in targets after re-enrichment from base config")
+	assert.Contains(t, enrichedAfterDeletion.Health.Targets, probeA)
+	assert.Contains(t, enrichedAfterDeletion.Health.Targets, probeB)
+	assert.Contains(t, enrichedAfterDeletion.Health.Targets, "https://static.example.com",
+		"static targets from base config must be preserved")
 }

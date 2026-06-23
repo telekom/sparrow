@@ -127,11 +127,11 @@ func (s *Sparrow) Run(ctx context.Context) error {
 		select {
 		// New runtime configuration available
 		case cfg := <-s.cRuntime:
-			cfg = s.enrichTargets(ctx, cfg)
-			s.controller.Reconcile(ctx, cfg)
 			s.configMutex.Lock()
 			s.runtimeConfig = cfg
 			s.configMutex.Unlock()
+			enriched := s.enrichTargets(ctx, cfg)
+			s.controller.Reconcile(ctx, enriched)
 		// Targets changed
 		case <-s.cTargets:
 			s.configMutex.RLock()
@@ -161,10 +161,29 @@ func (s *Sparrow) Run(ctx context.Context) error {
 
 // enrichTargets updates the targets of the sparrow's checks with the
 // global targets. Per default, the two target lists are merged.
+// The function deep-copies the check config structs so that the caller's
+// runtime.Config (and therefore runtimeConfig) is never mutated.
 func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime.Config {
 	l := logger.FromContext(ctx)
 	if cfg.Empty() || s.tarMan == nil {
 		return cfg
+	}
+
+	// Deep-copy the pointer fields so we never mutate the stored runtimeConfig.
+	if cfg.Health != nil {
+		h := *cfg.Health
+		h.Targets = slices.Clone(cfg.Health.Targets)
+		cfg.Health = &h
+	}
+	if cfg.Latency != nil {
+		lat := *cfg.Latency
+		lat.Targets = slices.Clone(cfg.Latency.Targets)
+		cfg.Latency = &lat
+	}
+	if cfg.Dns != nil {
+		d := *cfg.Dns
+		d.Targets = slices.Clone(cfg.Dns.Targets)
+		cfg.Dns = &d
 	}
 
 	for _, gt := range s.tarMan.GetTargets() {
