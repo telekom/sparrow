@@ -63,17 +63,9 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Login to MTR
-        uses: docker/login-action@v4.6.0
-        with:
-          registry: mtr.devops.telekom.de
-          username: ${{ secrets.MTR_USERNAME }}
-          password: ${{ secrets.MTR_PASSWORD }}
-
       - name: Push snapshot container image
         run: |
           docker push ghcr.io/${{ github.repository }}:${{ steps.version.outputs.value }}
-          docker push mtr.devops.telekom.de/sparrow/sparrow:${{ steps.version.outputs.value }}
 
 
   helm:
@@ -108,7 +100,6 @@ jobs:
       - name: Registry login
         run: |
           helm registry login ghcr.io -u ${{ github.actor }} -p ${{ secrets.GITHUB_TOKEN }}
-          helm registry login mtr.devops.telekom.de -u ${{ secrets.MTR_USERNAME }} -p ${{ secrets.MTR_PASSWORD }}
 
       - name: Helm lint
         run: helm lint ./chart
@@ -119,4 +110,3 @@ jobs:
       - name: Push helm package
         run: |
           helm push $(ls ./chart/*.tgz| head -1) oci://ghcr.io/${{ github.repository_owner }}/charts
-          helm push $(ls ./chart/*.tgz| head -1) oci://mtr.devops.telekom.de/sparrow/charts

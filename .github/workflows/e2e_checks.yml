@@ -22,7 +22,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo add-apt-repository ppa:katharaframework/kathara
+          sudo install -m 0755 -d /usr/share/keyrings
+          sudo curl -fsSL https://repo.kathara.org/kathara-archive-keyring.gpg \
+            -o /usr/share/keyrings/kathara-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/kathara-archive-keyring.gpg] https://repo.kathara.org/deb $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
+            | sudo tee /etc/apt/sources.list.d/kathara.list
           sudo apt-get update
           sudo apt-get install -y jq kathara
       - name: Setup kathara
