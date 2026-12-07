@@ -123,6 +123,20 @@ func ipFromInt(i int) string {
 	return net.IPv4(byte(b1), byte(b2), byte(b3), byte(b4)).String()
 }
 
+func TestTraceroute_UpdateConfig_RemovesTargetWithoutExistingMetrics(t *testing.T) {
+	tr := &Traceroute{
+		config:  Config{Targets: []Target{{Addr: "removed.example", Port: 80}}},
+		metrics: newMetrics(),
+	}
+
+	if err := tr.UpdateConfig(&Config{}); err != nil {
+		t.Fatalf("UpdateConfig() error = %v", err)
+	}
+	if got := tr.GetConfig().(*Config).Targets; len(got) != 0 {
+		t.Errorf("UpdateConfig() kept targets %v, want none", got)
+	}
+}
+
 func TestIpFromInt(t *testing.T) {
 	cases := []struct {
 		In       int

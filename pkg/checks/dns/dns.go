@@ -6,6 +6,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"net"
 	"slices"
 	"sync"
@@ -114,10 +115,9 @@ func (d *DNS) UpdateConfig(cfg checks.Runtime) error {
 		for _, target := range d.config.Targets {
 			if !slices.Contains(c.Targets, target) {
 				if err := d.metrics.Remove(target); err != nil {
-					if _, ok := err.(checks.ErrMetricNotFound); ok {
-						continue
+					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
+						return err
 					}
-					return err
 				}
 			}
 		}

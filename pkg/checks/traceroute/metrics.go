@@ -49,10 +49,9 @@ func newMetrics() metrics {
 
 // Remove removes a metric with a specific label
 func (m metrics) Remove(label string) error {
-	if !m.minHops.DeleteLabelValues(label) {
-		return checks.ErrMetricNotFound{Label: label}
-	}
-	if !m.checkDuration.DeleteLabelValues(label) {
+	found := m.minHops.DeleteLabelValues(label)
+	found = m.checkDuration.DeleteLabelValues(label) || found
+	if !found {
 		return checks.ErrMetricNotFound{Label: label}
 	}
 	return nil

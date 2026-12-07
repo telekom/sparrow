@@ -6,6 +6,7 @@ package latency
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -103,10 +104,9 @@ func (l *Latency) UpdateConfig(cfg checks.Runtime) error {
 		for _, target := range l.config.Targets {
 			if !slices.Contains(c.Targets, target) {
 				if err := l.metrics.Remove(target); err != nil {
-					if _, ok := err.(checks.ErrMetricNotFound); ok {
-						continue
+					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
+						return err
 					}
-					return err
 				}
 			}
 		}

@@ -6,6 +6,7 @@ package traceroute
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -223,9 +224,10 @@ func (tr *Traceroute) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range tr.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := tr.metrics.Remove(target.Addr)
-				if err != nil {
-					return err
+				if err := tr.metrics.Remove(target.Addr); err != nil {
+					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
+						return err
+					}
 				}
 			}
 		}
