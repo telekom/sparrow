@@ -19,7 +19,6 @@ builds:
 dockers:
   - image_templates:
       - "ghcr.io/telekom/sparrow:{{ .Version }}"
-      - "mtr.devops.telekom.de/sparrow/sparrow:{{ .Version }}"
     dockerfile: Dockerfile
     build_flag_templates:
       - --label=org.opencontainers.image.title={{ .ProjectName }}
