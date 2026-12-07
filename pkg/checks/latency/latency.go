@@ -102,8 +102,10 @@ func (l *Latency) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range l.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := l.metrics.Remove(target)
-				if err != nil {
+				if err := l.metrics.Remove(target); err != nil {
+					if _, ok := err.(checks.ErrMetricNotFound); ok {
+						continue
+					}
 					return err
 				}
 			}
@@ -200,6 +202,15 @@ func (l *Latency) check(ctx context.Context) map[string]result {
 			}
 
 			lo.Debug("Successfully got latency status of target")
+			l.Mu.Lock()
+			defer l.Mu.Unlock()
+			if !slices.Contains(l.config.Targets, target) {
+				mu.Lock()
+				delete(results, target)
+				mu.Unlock()
+				return
+			}
+
 			mu.Lock()
 			defer mu.Unlock()
 

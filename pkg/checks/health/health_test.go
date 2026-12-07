@@ -67,6 +67,16 @@ func TestHealth_UpdateConfig(t *testing.T) {
 	}
 }
 
+func TestHealth_UpdateConfig_RemovesTargetWithoutExistingMetric(t *testing.T) {
+	h := &Health{
+		config:  Config{Targets: []string{"https://removed.example"}},
+		metrics: newMetrics(),
+	}
+
+	assert.NoError(t, h.UpdateConfig(&Config{}))
+	assert.Empty(t, h.GetConfig().(*Config).Targets)
+}
+
 func Test_getHealth(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()

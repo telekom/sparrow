@@ -295,6 +295,16 @@ func TestDNS_UpdateConfig(t *testing.T) {
 	}
 }
 
+func TestDNS_UpdateConfig_RemovesTargetWithoutExistingMetrics(t *testing.T) {
+	d := &DNS{
+		config:  Config{Targets: []string{exampleURL}},
+		metrics: newMetrics(),
+	}
+
+	assert.NoError(t, d.UpdateConfig(&Config{}))
+	assert.Empty(t, d.GetConfig().(*Config).Targets)
+}
+
 func TestNewCheck(t *testing.T) {
 	c := NewCheck()
 	if c == nil {

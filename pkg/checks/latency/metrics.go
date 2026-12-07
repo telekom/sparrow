@@ -45,17 +45,11 @@ func newMetrics() metrics {
 
 // Remove removes the metrics which have the passed target as a label
 func (m metrics) Remove(label string) error {
-	if !m.totalDuration.Delete(map[string]string{checks.LabelTarget: label}) {
+	found := m.totalDuration.Delete(map[string]string{checks.LabelTarget: label})
+	found = m.count.Delete(map[string]string{checks.LabelTarget: label}) || found
+	found = m.histogram.Delete(map[string]string{checks.LabelTarget: label}) || found
+	if !found {
 		return checks.ErrMetricNotFound{Label: label}
 	}
-
-	if !m.count.Delete(map[string]string{checks.LabelTarget: label}) {
-		return checks.ErrMetricNotFound{Label: label}
-	}
-
-	if !m.histogram.Delete(map[string]string{checks.LabelTarget: label}) {
-		return checks.ErrMetricNotFound{Label: label}
-	}
-
 	return nil
 }

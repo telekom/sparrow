@@ -107,8 +107,10 @@ func (h *Health) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range h.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := h.metrics.Remove(target)
-				if err != nil {
+				if err := h.metrics.Remove(target); err != nil {
+					if _, ok := err.(checks.ErrMetricNotFound); ok {
+						continue
+					}
 					return err
 				}
 			}
@@ -199,6 +201,12 @@ func (h *Health) check(ctx context.Context) map[string]string {
 			}
 
 			l.Debug("Successfully got health status of target", "status", stateMapping[state])
+			h.Mu.Lock()
+			defer h.Mu.Unlock()
+			if !slices.Contains(h.config.Targets, target) {
+				return
+			}
+
 			mu.Lock()
 			defer mu.Unlock()
 			results[target] = stateMapping[state]

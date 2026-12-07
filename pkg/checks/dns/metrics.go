@@ -78,21 +78,12 @@ func (m *metrics) Set(target string, results map[string]result, status float64) 
 
 // Remove removes the metrics of one lookup target
 func (m *metrics) Remove(target string) error {
-	if !m.status.DeleteLabelValues(target) {
+	found := m.status.DeleteLabelValues(target)
+	found = m.duration.DeleteLabelValues(target) || found
+	found = m.count.DeleteLabelValues(target) || found
+	found = m.histogram.DeleteLabelValues(target) || found
+	if !found {
 		return checks.ErrMetricNotFound{Label: target}
 	}
-
-	if !m.duration.DeleteLabelValues(target) {
-		return checks.ErrMetricNotFound{Label: target}
-	}
-
-	if !m.count.DeleteLabelValues(target) {
-		return checks.ErrMetricNotFound{Label: target}
-	}
-
-	if !m.histogram.DeleteLabelValues(target) {
-		return checks.ErrMetricNotFound{Label: target}
-	}
-
 	return nil
 }

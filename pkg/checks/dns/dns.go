@@ -113,8 +113,10 @@ func (d *DNS) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range d.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := d.metrics.Remove(target)
-				if err != nil {
+				if err := d.metrics.Remove(target); err != nil {
+					if _, ok := err.(checks.ErrMetricNotFound); ok {
+						continue
+					}
 					return err
 				}
 			}
@@ -196,6 +198,15 @@ func (d *DNS) check(ctx context.Context) map[string]result {
 				lo.Warn("Error while looking up address", "error", err)
 			}
 			lo.Debug("DNS check completed for target")
+
+			d.Mu.Lock()
+			defer d.Mu.Unlock()
+			if !slices.Contains(d.config.Targets, target) {
+				mu.Lock()
+				delete(results, target)
+				mu.Unlock()
+				return
+			}
 
 			mu.Lock()
 			defer mu.Unlock()
