@@ -6,6 +6,7 @@ package remote
 
 import (
 	"encoding/json"
+	"maps"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestFile_Serialize(t *testing.T) {
 			file: File{CommitMessage: "Updated registration for sparrow.example", Content: content},
 			want: map[string]string{
 				"branch":         "main",
-				"content":        `{"url":"https://sparrow.example","lastSeen":"2026-01-01T00:00:00Z"}`,
+				"content":        mustMarshal(t, content),
 				"commit_message": "Updated registration for sparrow.example",
 			},
 		},
@@ -36,7 +37,7 @@ func TestFile_Serialize(t *testing.T) {
 				"branch":         "main",
 				"author_email":   "sparrow@example.com",
 				"author_name":    "sparrow",
-				"content":        `{"url":"https://sparrow.example","lastSeen":"2026-01-01T00:00:00Z"}`,
+				"content":        mustMarshal(t, content),
 				"commit_message": "msg",
 			},
 		},
@@ -55,11 +56,18 @@ func TestFile_Serialize(t *testing.T) {
 			if len(got) != len(tt.want) {
 				t.Errorf("Serialize() = %v, want %v", got, tt.want)
 			}
-			for k, v := range tt.want {
-				if got[k] != v {
-					t.Errorf("Serialize()[%q] = %q, want %q", k, got[k], v)
-				}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("Serialize() = %v, want %v", got, tt.want)
 			}
 		})
 	}
+}
+
+func mustMarshal(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("failed to marshal: %v", err)
+	}
+	return string(b)
 }
