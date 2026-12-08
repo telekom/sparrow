@@ -53,9 +53,6 @@ func TestFile_Serialize(t *testing.T) {
 			if err := json.Unmarshal(b, &got); err != nil {
 				t.Fatalf("Serialize() returned invalid JSON: %v", err)
 			}
-			if len(got) != len(tt.want) {
-				t.Errorf("Serialize() = %v, want %v", got, tt.want)
-			}
 			if !maps.Equal(got, tt.want) {
 				t.Errorf("Serialize() = %v, want %v", got, tt.want)
 			}
