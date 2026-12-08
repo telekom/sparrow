@@ -23,20 +23,18 @@ var _ TargetManager = (*manager)(nil)
 
 const shutdownTimeout = 30 * time.Second
 
-// fetchTimeout is an upper bound on a single target-refresh operation.
-// FetchFiles issues one request per registered target sequentially, so without
-// a bound a slow backend could keep a refresh running for an arbitrarily long
-// time. This is a safety backstop on top of the per-request client timeout.
-const fetchTimeout = 2 * time.Minute
-
 // manager implements the TargetManager interface
 type manager struct {
 	// targets contains the current global targets
 	targets []checks.GlobalTarget
 	// mu is used for mutex locking/unlocking
 	mu sync.RWMutex
-	// done is used to signal the reconciliation routine to stop
+	// done is closed to signal the reconciliation routine to stop
 	done chan struct{}
+	// stopDone ensures done is only closed once
+	stopDone sync.Once
+	// stopped is set once Shutdown was called; it discards fetches that were still in flight
+	stopped bool
 	// targetsChanged is used to signal when the target list changes
 	targetsChanged chan<- struct{}
 	// name is the DNS name used for self-registration
@@ -77,7 +75,7 @@ func NewManager(name string, cfg TargetManagerConfig, mp smetrics.Provider, targ
 		name:            name,
 		cfg:             cfg.General,
 		mu:              sync.RWMutex{},
-		done:            make(chan struct{}, 1),
+		done:            make(chan struct{}),
 		targetsChanged:  targetsChanged,
 		interactor:      cfg.Type.Interactor(&cfg.Config),
 		metrics:         m,
@@ -111,9 +109,7 @@ func (t *manager) Reconcile(ctx context.Context) error {
 			log.InfoContext(ctx, "Target manager reconciliation stopped")
 			return nil
 		case <-checkTimer.C:
-			fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-			err := t.refreshTargets(fctx)
-			cancel()
+			err := t.refreshTargets(ctx)
 			if err != nil {
 				log.WarnContext(ctx, "Failed to get global targets", "error", err)
 			}
@@ -145,6 +141,8 @@ func (t *manager) GetTargets() []checks.GlobalTarget {
 func (t *manager) Shutdown(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.stopped = true
+	defer t.stopDone.Do(func() { close(t.done) })
 
 	errC := ctx.Err()
 	log := logger.FromContext(ctx)
@@ -167,12 +165,6 @@ func (t *manager) Shutdown(ctx context.Context) error {
 		log.InfoContext(ctx, "Successfully unregistered as global target")
 	}
 
-	select {
-	case t.done <- struct{}{}:
-		log.DebugContext(ctx, "Stopping gitlab reconciliation routine")
-	default:
-	}
-
 	return nil
 }
 
@@ -183,6 +175,9 @@ func (t *manager) register(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if t.stopped {
+		return nil
+	}
 	if t.registered {
 		log.DebugContext(ctx, "Already registered as global target")
 		return nil
@@ -213,6 +208,9 @@ func (t *manager) update(ctx context.Context) error {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.stopped {
+		return nil
+	}
 	if !t.registered {
 		log.DebugContext(ctx, "Not registered as global target, no update done.")
 		return nil
@@ -277,6 +275,11 @@ func (t *manager) refreshTargets(ctx context.Context) error {
 
 	// Only the in-memory state swap is guarded by the lock.
 	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		log.DebugContext(ctx, "Discarding fetched targets, target manager was shut down")
+		return nil
+	}
 	if foundSelf && !t.registered {
 		t.registered = true
 		t.metrics.registered.Set(1)
