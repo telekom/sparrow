@@ -69,9 +69,9 @@ func (m *metrics) GetCollectors() []prometheus.Collector {
 }
 
 // Set sets the metrics of one lookup target result
-func (m *metrics) Set(target string, results map[string]result, status float64) {
-	m.duration.WithLabelValues(target).Set(results[target].Total)
-	m.histogram.WithLabelValues(target).Observe(results[target].Total)
+func (m *metrics) Set(target string, res result, status float64) {
+	m.duration.WithLabelValues(target).Set(res.Total)
+	m.histogram.WithLabelValues(target).Observe(res.Total)
 	m.status.WithLabelValues(target).Set(status)
 	m.count.WithLabelValues(target).Inc()
 }

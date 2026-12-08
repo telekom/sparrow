@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/telekom/sparrow/pkg/checks"
 
 	"github.com/jarcoal/httpmock"
@@ -342,7 +342,7 @@ func TestLatency_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testin
 
 	checkDone := make(chan map[string]result, 1)
 	go func() {
-		checkDone <- check.check(context.Background())
+		checkDone <- check.check(t.Context())
 	}()
 	<-requestStarted
 
@@ -353,10 +353,7 @@ func TestLatency_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testin
 	assert.NoError(t, updateErr)
 	assert.NotContains(t, results, successURL)
 	for _, collector := range check.GetMetricCollectors() {
-		metrics := make(chan prometheus.Metric, 1)
-		collector.Collect(metrics)
-		close(metrics)
-		assert.Empty(t, metrics)
+		assert.Zero(t, testutil.CollectAndCount(collector))
 	}
 }
 
