@@ -24,10 +24,8 @@ func (m metrics) List() []prometheus.Collector {
 	}
 }
 
-func (m metrics) MinHops(data map[string]result) {
-	for target, hops := range data {
-		m.minHops.With(prometheus.Labels{checks.LabelTarget: target}).Set(float64(hops.MinHops))
-	}
+func (m metrics) MinHops(target string, minHops int) {
+	m.minHops.With(prometheus.Labels{checks.LabelTarget: target}).Set(float64(minHops))
 }
 
 func (m metrics) CheckDuration(target string, n time.Duration) {

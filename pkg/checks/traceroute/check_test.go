@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/telekom/sparrow/pkg/checks"
 	"go.opentelemetry.io/otel"
 )
@@ -134,6 +135,53 @@ func TestTraceroute_UpdateConfig_RemovesTargetWithoutExistingMetrics(t *testing.
 	}
 	if got := tr.GetConfig().(*Config).Targets; len(got) != 0 {
 		t.Errorf("UpdateConfig() kept targets %v, want none", got)
+	}
+}
+
+func TestTraceroute_UpdateConfig_KeepsMetricsOfSharedAddr(t *testing.T) {
+	tr := &Traceroute{
+		config:  Config{Targets: []Target{{Addr: "shared.example", Port: 80}, {Addr: "shared.example", Port: 443}}},
+		metrics: newMetrics(),
+	}
+	tr.metrics.MinHops("shared.example", 3)
+	tr.metrics.CheckDuration("shared.example", time.Second)
+
+	if err := tr.UpdateConfig(&Config{Targets: []Target{{Addr: "shared.example", Port: 443}}}); err != nil {
+		t.Fatalf("UpdateConfig() error = %v", err)
+	}
+	for _, c := range tr.GetMetricCollectors() {
+		if got := testutil.CollectAndCount(c); got != 1 {
+			t.Errorf("metrics of the remaining target were removed: got %d series, want 1", got)
+		}
+	}
+}
+
+func TestTraceroute_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	blocking := func(ctx context.Context, cfg tracerouteConfig) (map[int][]Hop, error) {
+		close(started)
+		<-release
+		return success(3)(ctx, cfg)
+	}
+	tr := newForTest(blocking, 30, []string{"removed.example"})
+
+	done := make(chan map[string]result, 1)
+	go func() { done <- tr.check(t.Context()) }()
+	<-started
+
+	if err := tr.UpdateConfig(&Config{MaxHops: 30}); err != nil {
+		t.Fatalf("UpdateConfig() error = %v", err)
+	}
+	close(release)
+
+	if res := <-done; len(res) != 0 {
+		t.Errorf("check() returned results for a removed target: %v", res)
+	}
+	for _, c := range tr.GetMetricCollectors() {
+		if got := testutil.CollectAndCount(c); got != 0 {
+			t.Errorf("metrics of a removed target were recreated: got %d series", got)
+		}
 	}
 }
 

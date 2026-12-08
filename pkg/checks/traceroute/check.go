@@ -94,7 +94,6 @@ func (tr *Traceroute) Run(ctx context.Context, cResult chan checks.ResultDTO) er
 			return nil
 		case <-time.After(interval):
 			res := tr.check(ctx)
-			tr.metrics.MinHops(res)
 			cResult <- checks.ResultDTO{
 				Name: tr.Name(),
 				Result: &checks.Result{
@@ -171,7 +170,6 @@ func (tr *Traceroute) check(ctx context.Context) map[string]result {
 				span.SetStatus(codes.Ok, "success")
 			}
 
-			tr.metrics.CheckDuration(t.Addr, elapsed)
 			l.DebugContext(ctx, "Ran traceroute", "result", hops, "duration", elapsed)
 
 			res := result{
@@ -192,7 +190,12 @@ func (tr *Traceroute) check(ctx context.Context) map[string]result {
 				attribute.Stringer("result.elapsed_time", elapsed),
 			))
 
-			cResult <- internalResult{addr: t.Addr, res: res}
+			if tr.recordIfConfigured(t, func() {
+				tr.metrics.CheckDuration(t.Addr, elapsed)
+				tr.metrics.MinHops(t.Addr, res.MinHops)
+			}) {
+				cResult <- internalResult{addr: t.Addr, res: res}
+			}
 		}(t)
 	}
 
@@ -206,6 +209,19 @@ func (tr *Traceroute) check(ctx context.Context) map[string]result {
 	elapsed := time.Since(start)
 	log.InfoContext(ctx, "Finished traceroute check", "duration", elapsed)
 	return res
+}
+
+// recordIfConfigured calls record while holding the check's lock if target is still configured,
+// so a target removed while its traceroute was running doesn't get its metrics back.
+// It reports whether target is still configured.
+func (tr *Traceroute) recordIfConfigured(target Target, record func()) bool {
+	tr.Mu.Lock()
+	defer tr.Mu.Unlock()
+	if !slices.Contains(tr.config.Targets, target) {
+		return false
+	}
+	record()
+	return true
 }
 
 // Shutdown is called once when the check is unregistered or sparrow shuts down
@@ -223,7 +239,8 @@ func (tr *Traceroute) UpdateConfig(cfg checks.Runtime) error {
 		defer tr.Mu.Unlock()
 
 		for _, target := range tr.config.Targets {
-			if !slices.Contains(c.Targets, target) {
+			// The metrics are labeled by Addr only, so keep them while another target still uses it.
+			if !slices.ContainsFunc(c.Targets, func(n Target) bool { return n.Addr == target.Addr }) {
 				if err := tr.metrics.Remove(target.Addr); err != nil {
 					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
 						return err
