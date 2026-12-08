@@ -5,10 +5,11 @@
 package checks
 
 import (
-	"reflect"
+	"encoding/json"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestOpenapiFromPerfData(t *testing.T) {
@@ -45,9 +46,16 @@ func TestOpenapiFromPerfData(t *testing.T) {
 				return
 			}
 
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("OpenapiFromPerfData() = %v, want %v", got, tt.want)
+			// SchemaRef has unexported fields, including an error, so compare the serialized schemas.
+			gotJSON, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("failed to marshal result: %v", err)
 			}
+			wantJSON, err := json.Marshal(tt.want)
+			if err != nil {
+				t.Fatalf("failed to marshal expected result: %v", err)
+			}
+			assert.JSONEq(t, string(wantJSON), string(gotJSON))
 		})
 	}
 }
