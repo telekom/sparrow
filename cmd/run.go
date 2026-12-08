@@ -6,7 +6,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -82,7 +81,7 @@ func run() func(cmd *cobra.Command, args []string) error {
 		case <-sigChan:
 			log.InfoContext(ctx, "Signal received, shutting down")
 			cancel()
-			if err = <-cErr; err != nil && !errors.Is(err, context.Canceled) {
+			if err = <-cErr; err != nil {
 				return fmt.Errorf("sparrow failed to shut down: %w", err)
 			}
 		case err = <-cErr:

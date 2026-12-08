@@ -73,8 +73,8 @@ func TestSparrow_Run_FullComponentStart(t *testing.T) {
 	}
 }
 
-// TestSparrow_Run_ContextCancel tests that after a context cancels the Run method
-// returns only the context error and all started components are shut down.
+// TestSparrow_Run_ContextCancel tests that a canceled context shuts the sparrow
+// down cleanly and Run returns no error.
 func TestSparrow_Run_ContextCancel(t *testing.T) {
 	s := newRunTestSparrow(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -84,9 +84,26 @@ func TestSparrow_Run_ContextCancel(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	cancel()
 
-	err := waitForRun(t, errCh)
-	if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
-		t.Fatalf("Sparrow.Run() error = %v, want only context.Canceled", err)
+	if err := waitForRun(t, errCh); err != nil {
+		t.Fatalf("Sparrow.Run() error = %v, want nil", err)
+	}
+}
+
+// TestSparrow_Run_ContextCancel_ShutdownError tests that Run returns the error
+// of a failed shutdown after the context was canceled.
+func TestSparrow_Run_ContextCancel_ShutdownError(t *testing.T) {
+	s := newRunTestSparrow(t)
+	errUnregister := errors.New("failed to unregister")
+	s.tarMan = &managermock.MockTargetManager{ShutdownErr: errUnregister}
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.Run(ctx) }()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	if err := waitForRun(t, errCh); !errors.Is(err, errUnregister) {
+		t.Fatalf("Sparrow.Run() error = %v, want %v", err, errUnregister)
 	}
 }
 

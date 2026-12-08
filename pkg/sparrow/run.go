@@ -120,7 +120,8 @@ func (s *Sparrow) Run(ctx context.Context) error {
 		s.cErr <- s.controller.Run(ctx)
 	}()
 
-	// cause records why the sparrow stopped: the context error or the first component error
+	// cause records the first component error that made the sparrow stop.
+	// Cancellation by the caller is a normal shutdown, so it is not recorded.
 	var cause error
 	for {
 		select {
@@ -142,9 +143,6 @@ func (s *Sparrow) Run(ctx context.Context) error {
 				log.DebugContext(ctx, "Reapplied configuration due to target changes")
 			}
 		case <-ctx.Done():
-			if cause == nil {
-				cause = ctx.Err()
-			}
 			s.shutdown(ctx)
 		case err := <-s.cErr:
 			if err != nil && ctx.Err() == nil {

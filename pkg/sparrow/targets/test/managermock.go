@@ -15,6 +15,8 @@ import (
 // MockTargetManager is a mock implementation of the TargetManager interface
 type MockTargetManager struct {
 	Targets []checks.GlobalTarget
+	// ShutdownErr is returned by Shutdown
+	ShutdownErr error
 }
 
 func (m *MockTargetManager) Reconcile(ctx context.Context) error {
@@ -26,7 +28,7 @@ func (m *MockTargetManager) Reconcile(ctx context.Context) error {
 func (m *MockTargetManager) Shutdown(ctx context.Context) error {
 	log := logger.FromContext(ctx)
 	log.Info("MockShutdown called")
-	return nil
+	return m.ShutdownErr
 }
 
 func (m *MockTargetManager) GetTargets() []checks.GlobalTarget {
