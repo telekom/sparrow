@@ -34,7 +34,7 @@ type client struct {
 	config Config
 	// client is the http client used to interact with the gitlab instance
 	client *http.Client
-	// branchMu guards lazy resolution of the default branch
+	// branchMu guards config.Branch, which is resolved lazily if not configured
 	branchMu sync.Mutex
 }
 
@@ -76,21 +76,28 @@ func New(cfg Config) remote.Interactor {
 
 // branchName returns the branch to operate on. If no branch was configured it
 // resolves the repository's default branch from GitLab using the caller's
-// context (so the call is cancellable). The resolved value is cached only on
-// success, so a transient connectivity problem does not permanently pin the
-// client to a possibly-wrong fallback branch.
+// context. The lock is not held during the request, so callers with a short
+// deadline don't wait behind a slow resolution. Transient errors are not
+// cached, so the lookup is retried on the next call.
 func (c *client) branchName(ctx context.Context) (string, error) {
 	c.branchMu.Lock()
-	defer c.branchMu.Unlock()
-	if c.config.Branch != "" {
-		return c.config.Branch, nil
+	branch := c.config.Branch
+	c.branchMu.Unlock()
+	if branch != "" {
+		return branch, nil
 	}
+
 	branch, err := c.fetchDefaultBranch(ctx)
 	if err != nil {
 		return "", err
 	}
-	c.config.Branch = branch
-	return branch, nil
+
+	c.branchMu.Lock()
+	defer c.branchMu.Unlock()
+	if c.config.Branch == "" {
+		c.config.Branch = branch
+	}
+	return c.config.Branch, nil
 }
 
 // FetchFiles fetches the files from the global targets repository from the configured gitlab repository
@@ -411,27 +418,23 @@ func (c *client) DeleteFile(ctx context.Context, file remote.File) error { //nol
 // fallbackBranch is the branch to use if no default branch is found
 const fallbackBranch = "main"
 
-// branch is a struct to decode the branches from the gitlab API
-type branch struct {
-	// Name is the name of the branch
-	Name string `json:"name"`
-	// Default is true if the branch is the default branch
-	Default bool `json:"default"`
+// project is the part of a GitLab project returned by the projects API that sparrow uses
+type project struct {
+	DefaultBranch string `json:"default_branch"`
 }
 
-// fetchDefaultBranch fetches the default branch from the gitlab API.
-// A connectivity or API error is returned to the caller so it can be retried,
-// rather than silently falling back to a possibly-wrong branch. The fallback
-// branch is only used when GitLab responds successfully but reports no default
-// branch.
-func (c *client) fetchDefaultBranch(ctx context.Context) (name string, err error) {
+// fetchDefaultBranch fetches the project's default branch from the gitlab API.
+// Transient errors (network, 5xx, 408, 429) are returned so the lookup is retried.
+// The fallback branch is used if GitLab rejects the request permanently, for
+// example because the token can't read the project, or reports no default branch.
+func (c *client) fetchDefaultBranch(ctx context.Context) (string, error) {
 	log := logger.FromContext(ctx).With("gitlab", c.config.BaseURL)
 
 	log.DebugContext(ctx, "No branch configured, fetching default branch")
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodGet,
-		fmt.Sprintf("%s/api/v4/projects/%d/repository/branches", c.config.BaseURL, c.config.ProjectID),
+		fmt.Sprintf("%s/api/v4/projects/%d", c.config.BaseURL, c.config.ProjectID),
 		http.NoBody,
 	)
 	if err != nil {
@@ -444,34 +447,42 @@ func (c *client) fetchDefaultBranch(ctx context.Context) (name string, err error
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		log.ErrorContext(ctx, "Failed to fetch branches", "error", err)
+		log.ErrorContext(ctx, "Failed to fetch project", "error", err)
 		return "", err
 	}
-
 	defer func() {
-		err = errors.Join(err, resp.Body.Close())
+		if cErr := resp.Body.Close(); cErr != nil {
+			log.WarnContext(ctx, "Failed to close response body", "error", cErr)
+		}
 	}()
 
-	if resp.StatusCode != http.StatusOK {
-		log.ErrorContext(ctx, "Failed to fetch branches", "status", resp.Status)
+	switch {
+	case resp.StatusCode == http.StatusOK:
+	case isPermanentClientError(resp.StatusCode):
+		log.WarnContext(ctx, "Cannot read the default branch, using fallback", "status", resp.Status, "fallback", fallbackBranch)
+		return fallbackBranch, nil
+	default:
+		log.ErrorContext(ctx, "Failed to fetch project", "status", resp.Status)
 		return "", toError(resp)
 	}
 
-	var branches []branch
-	if err = json.NewDecoder(resp.Body).Decode(&branches); err != nil {
-		log.ErrorContext(ctx, "Failed to decode branches", "error", err)
+	var p project
+	if err = json.NewDecoder(resp.Body).Decode(&p); err != nil {
+		log.ErrorContext(ctx, "Failed to decode project", "error", err)
 		return "", err
 	}
 
-	for _, b := range branches {
-		if b.Default {
-			log.DebugContext(ctx, "Successfully fetched default branch", "branch", b.Name)
-			return b.Name, nil
-		}
+	if p.DefaultBranch == "" {
+		log.WarnContext(ctx, "No default branch found, using fallback", "fallback", fallbackBranch)
+		return fallbackBranch, nil
 	}
+	log.DebugContext(ctx, "Successfully fetched default branch", "branch", p.DefaultBranch)
+	return p.DefaultBranch, nil
+}
 
-	log.WarnContext(ctx, "No default branch found, using fallback", "fallback", fallbackBranch)
-	return fallbackBranch, nil
+// isPermanentClientError reports whether a 4xx status won't change on retry.
+func isPermanentClientError(code int) bool {
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
 // toError reads the error response from the gitlab API

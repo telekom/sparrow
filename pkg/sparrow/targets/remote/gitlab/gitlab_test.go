@@ -6,6 +6,7 @@ package gitlab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -508,67 +509,50 @@ func TestClient_DeleteFile(t *testing.T) {
 
 func TestClient_fetchDefaultBranch(t *testing.T) {
 	tests := []struct {
-		name     string
-		code     int
-		want     string
-		wantErr  bool
-		response any
+		name      string
+		responder httpmock.Responder
+		want      string
+		wantErr   bool
 	}{
 		{
-			name: "success",
-			code: http.StatusOK,
-			want: "master",
-			response: []branch{
-				{
-					Name:    "master",
-					Default: true,
-				},
-			},
+			name:      "success",
+			responder: httpmock.NewJsonResponderOrPanic(http.StatusOK, project{DefaultBranch: "master"}),
+			want:      "master",
 		},
 		{
-			name: "success - multiple branches",
-			code: http.StatusOK,
-			want: "release",
-			response: []branch{
-				{
-					Name:    "master",
-					Default: false,
-				},
-				{
-					Name:    "release",
-					Default: true,
-				},
-			},
+			name:      "no default branch falls back",
+			responder: httpmock.NewJsonResponderOrPanic(http.StatusOK, project{}),
+			want:      fallbackBranch,
 		},
 		{
-			name: "success - multiple branches without default falls back",
-			code: http.StatusOK,
-			want: fallbackBranch,
-			response: []branch{
-				{
-					Name:    "master",
-					Default: false,
-				},
-				{
-					Name:    "release",
-					Default: false,
-				},
-			},
+			name:      "forbidden falls back",
+			responder: httpmock.NewJsonResponderOrPanic(http.StatusForbidden, map[string]string{"message": "403 Forbidden"}),
+			want:      fallbackBranch,
 		},
 		{
-			name:    "failure - API error returns error, no fallback",
-			code:    http.StatusInternalServerError,
-			wantErr: true,
+			name:      "not found falls back",
+			responder: httpmock.NewJsonResponderOrPanic(http.StatusNotFound, map[string]string{"message": "404 Project Not Found"}),
+			want:      fallbackBranch,
 		},
 		{
-			name:    "failure - invalid response returns error, no fallback",
-			code:    http.StatusOK,
-			wantErr: true,
-			response: struct {
-				Invalid bool `json:"invalid"`
-			}{
-				Invalid: true,
-			},
+			name:      "server error returns error",
+			responder: httpmock.NewStringResponder(http.StatusInternalServerError, ""),
+			wantErr:   true,
+		},
+		{
+			name:      "rate limit returns error",
+			responder: httpmock.NewStringResponder(http.StatusTooManyRequests, ""),
+			wantErr:   true,
+		},
+		{
+			name:      "network error returns error",
+			responder: httpmock.NewErrorResponder(errors.New("connection refused")),
+			wantErr:   true,
+		},
+		{
+			name:      "invalid response returns error",
+			responder: httpmock.NewStringResponder(http.StatusOK, "not json"),
+			wantErr:   true,
 		},
 	}
 
@@ -585,13 +569,9 @@ func TestClient_fetchDefaultBranch(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp, err := httpmock.NewJsonResponder(tt.code, tt.response)
-			if err != nil {
-				t.Fatalf("error creating mock response: %v", err)
-			}
-			httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1/repository/branches", resp)
+			httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1", tt.responder)
 
-			got, err := g.fetchDefaultBranch(context.Background())
+			got, err := g.fetchDefaultBranch(t.Context())
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("(*client).fetchDefaultBranch() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -615,7 +595,7 @@ func TestClient_branchName(t *testing.T) {
 			client: http.DefaultClient,
 		}
 
-		got, err := c.branchName(context.Background())
+		got, err := c.branchName(t.Context())
 		if err != nil || got != "configured" {
 			t.Fatalf("branchName() = %q, %v; want \"configured\", nil", got, err)
 		}
@@ -634,9 +614,9 @@ func TestClient_branchName(t *testing.T) {
 		}
 
 		// First attempt fails: must return an error and must NOT cache a branch.
-		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1/repository/branches",
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1",
 			httpmock.NewStringResponder(http.StatusInternalServerError, ""))
-		if _, err := c.branchName(context.Background()); err == nil {
+		if _, err := c.branchName(t.Context()); err == nil {
 			t.Fatal("expected error from failed branch resolution")
 		}
 		if c.config.Branch != "" {
@@ -644,13 +624,10 @@ func TestClient_branchName(t *testing.T) {
 		}
 
 		// Recovery: a successful response is cached.
-		resp, err := httpmock.NewJsonResponder(http.StatusOK, []branch{{Name: "develop", Default: true}})
-		if err != nil {
-			t.Fatalf("error creating mock response: %v", err)
-		}
-		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1/repository/branches", resp)
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1",
+			httpmock.NewJsonResponderOrPanic(http.StatusOK, project{DefaultBranch: "develop"}))
 
-		got, err := c.branchName(context.Background())
+		got, err := c.branchName(t.Context())
 		if err != nil || got != "develop" {
 			t.Fatalf("branchName() = %q, %v; want \"develop\", nil", got, err)
 		}
@@ -660,11 +637,33 @@ func TestClient_branchName(t *testing.T) {
 
 		// A subsequent call uses the cached value, issuing no further HTTP calls.
 		callsBefore := httpmock.GetTotalCallCount()
-		if _, err := c.branchName(context.Background()); err != nil {
+		if _, err := c.branchName(t.Context()); err != nil {
 			t.Fatalf("branchName() unexpected error: %v", err)
 		}
 		if calls := httpmock.GetTotalCallCount(); calls != callsBefore {
 			t.Fatalf("cached branch should not trigger another HTTP call, got %d extra", calls-callsBefore)
+		}
+	})
+
+	t.Run("caches the fallback after a permanent error", func(t *testing.T) {
+		httpmock.Activate()
+		defer httpmock.DeactivateAndReset()
+
+		c := &client{
+			config: Config{BaseURL: "http://test", ProjectID: 1, Token: "test"},
+			client: http.DefaultClient,
+		}
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1",
+			httpmock.NewStringResponder(http.StatusForbidden, ""))
+
+		for range 2 {
+			got, err := c.branchName(t.Context())
+			if err != nil || got != fallbackBranch {
+				t.Fatalf("branchName() = %q, %v; want %q, nil", got, err, fallbackBranch)
+			}
+		}
+		if calls := httpmock.GetTotalCallCount(); calls != 1 {
+			t.Fatalf("expected the fallback to be cached after 1 HTTP call, got %d", calls)
 		}
 	})
 }
