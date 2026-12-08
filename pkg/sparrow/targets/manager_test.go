@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ type blockingInteractor struct {
 	started     chan struct{}
 	release     chan struct{}
 	startedOnce sync.Once
+	deleted     atomic.Bool
 }
 
 func (b *blockingInteractor) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) {
@@ -37,9 +39,12 @@ func (b *blockingInteractor) FetchFiles(ctx context.Context) ([]checks.GlobalTar
 	}
 }
 
-func (b *blockingInteractor) PutFile(context.Context, remote.File) error    { return nil }
-func (b *blockingInteractor) PostFile(context.Context, remote.File) error   { return nil }
-func (b *blockingInteractor) DeleteFile(context.Context, remote.File) error { return nil }
+func (b *blockingInteractor) PutFile(context.Context, remote.File) error  { return nil }
+func (b *blockingInteractor) PostFile(context.Context, remote.File) error { return nil }
+func (b *blockingInteractor) DeleteFile(context.Context, remote.File) error {
+	b.deleted.Store(true)
+	return nil
+}
 
 const (
 	testCheckInterval        = 100 * time.Millisecond
@@ -909,6 +914,9 @@ func Test_manager_Shutdown_DuringFetch(t *testing.T) {
 
 	if err := gtm.Shutdown(t.Context()); err != nil {
 		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if !bi.deleted.Load() {
+		t.Error("Shutdown() did not delete the registration file")
 	}
 	close(bi.release)
 

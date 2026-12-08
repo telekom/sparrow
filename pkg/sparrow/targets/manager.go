@@ -237,9 +237,8 @@ func (t *manager) update(ctx context.Context) error {
 func (t *manager) refreshTargets(ctx context.Context) error {
 	log := logger.FromContext(ctx)
 
-	// The remote fetch is performed WITHOUT holding the lock so that a slow or
-	// unreachable backend cannot block GetTargets or Shutdown, which would
-	// otherwise stall the sparrow's main loop until the network call returns.
+	// The fetch runs without the lock, so a slow backend doesn't block GetTargets.
+	// register, update and Shutdown still hold it during their requests.
 	targets, err := t.interactor.FetchFiles(ctx)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to update global targets", "error", err)
