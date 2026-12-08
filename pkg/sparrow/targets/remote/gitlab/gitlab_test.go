@@ -525,9 +525,14 @@ func TestClient_fetchDefaultBranch(t *testing.T) {
 			want:      fallbackBranch,
 		},
 		{
-			name:      "forbidden falls back",
+			name:      "forbidden returns errNoProjectAccess",
 			responder: httpmock.NewJsonResponderOrPanic(http.StatusForbidden, map[string]string{"message": "403 Forbidden"}),
-			want:      fallbackBranch,
+			wantErr:   true,
+		},
+		{
+			name:      "unauthorized returns errNoProjectAccess",
+			responder: httpmock.NewJsonResponderOrPanic(http.StatusUnauthorized, map[string]string{"message": "401 Unauthorized"}),
+			wantErr:   true,
 		},
 		{
 			name:      "not found falls back",
@@ -644,7 +649,10 @@ func TestClient_branchName(t *testing.T) {
 			t.Fatalf("cached branch should not trigger another HTTP call, got %d extra", calls-callsBefore)
 		}
 	})
+}
 
+// TestClient_branchName_Fallback verifies when the fallback branch is cached.
+func TestClient_branchName_Fallback(t *testing.T) {
 	t.Run("caches the fallback after a permanent error", func(t *testing.T) {
 		httpmock.Activate()
 		defer httpmock.DeactivateAndReset()
@@ -654,7 +662,7 @@ func TestClient_branchName(t *testing.T) {
 			client: http.DefaultClient,
 		}
 		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1",
-			httpmock.NewStringResponder(http.StatusForbidden, ""))
+			httpmock.NewStringResponder(http.StatusNotFound, ""))
 
 		for range 2 {
 			got, err := c.branchName(t.Context())
@@ -664,6 +672,30 @@ func TestClient_branchName(t *testing.T) {
 		}
 		if calls := httpmock.GetTotalCallCount(); calls != 1 {
 			t.Fatalf("expected the fallback to be cached after 1 HTTP call, got %d", calls)
+		}
+	})
+
+	t.Run("uses the fallback without caching it after an auth error", func(t *testing.T) {
+		httpmock.Activate()
+		defer httpmock.DeactivateAndReset()
+
+		c := &client{
+			config: Config{BaseURL: "http://test", ProjectID: 1, Token: "test"},
+			client: http.DefaultClient,
+		}
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1",
+			httpmock.NewStringResponder(http.StatusUnauthorized, ""))
+
+		got, err := c.branchName(t.Context())
+		if err != nil || got != fallbackBranch {
+			t.Fatalf("branchName() = %q, %v; want %q, nil", got, err, fallbackBranch)
+		}
+
+		httpmock.RegisterResponder(http.MethodGet, "http://test/api/v4/projects/1",
+			httpmock.NewJsonResponderOrPanic(http.StatusOK, project{DefaultBranch: "develop"}))
+		got, err = c.branchName(t.Context())
+		if err != nil || got != "develop" {
+			t.Fatalf("branchName() after the token works again = %q, %v; want \"develop\", nil", got, err)
 		}
 	})
 }

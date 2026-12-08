@@ -88,6 +88,9 @@ func (c *client) branchName(ctx context.Context) (string, error) {
 	}
 
 	branch, err := c.fetchDefaultBranch(ctx)
+	if errors.Is(err, errNoProjectAccess) {
+		return fallbackBranch, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -458,6 +461,9 @@ func (c *client) fetchDefaultBranch(ctx context.Context) (string, error) {
 
 	switch {
 	case resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		log.WarnContext(ctx, "Token cannot read the project", "status", resp.Status)
+		return "", errNoProjectAccess
 	case isPermanentClientError(resp.StatusCode):
 		log.WarnContext(ctx, "Cannot read the default branch, using fallback", "status", resp.Status, "fallback", fallbackBranch)
 		return fallbackBranch, nil
@@ -479,6 +485,10 @@ func (c *client) fetchDefaultBranch(ctx context.Context) (string, error) {
 	log.DebugContext(ctx, "Successfully fetched default branch", "branch", p.DefaultBranch)
 	return p.DefaultBranch, nil
 }
+
+// errNoProjectAccess is returned when the token is rejected (401/403) while reading the project.
+// The token may only be briefly broken, so the fallback branch is used without caching it.
+var errNoProjectAccess = errors.New("token cannot read the project")
 
 // isPermanentClientError reports whether a 4xx status won't change on retry.
 func isPermanentClientError(code int) bool {
