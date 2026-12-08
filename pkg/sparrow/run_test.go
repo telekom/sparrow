@@ -300,6 +300,25 @@ func TestSparrow_enrichTargets(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "global target with an IPv6 literal and port - host is extracted without brackets and port",
+			config: runtime.Config{
+				Dns: &dns.Config{
+					Targets: []string{},
+				},
+			},
+			globalTargets: []checks.GlobalTarget{
+				{
+					Url:      "https://[2001:db8::1]:8080",
+					LastSeen: now,
+				},
+			},
+			expected: runtime.Config{
+				Dns: &dns.Config{
+					Targets: []string{"2001:db8::1"},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -205,8 +204,7 @@ func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime
 			continue
 		}
 
-		// split off hostWithoutPort because it could contain a port
-		hostWithoutPort := strings.Split(u.Host, ":")[0]
+		hostWithoutPort := u.Hostname()
 		if hostWithoutPort == s.config.SparrowName {
 			continue
 		}
