@@ -362,6 +362,30 @@ func TestChecksController_Reconcile_Update(t *testing.T) {
 	}
 }
 
+// TestChecksController_Reconcile_RemovesTargetWithoutMetrics is a regression test for
+// removed global targets staying in a running check: a target removed before it got
+// any metrics made UpdateConfig fail, so the check kept its old target list.
+func TestChecksController_Reconcile_RemovesTargetWithoutMetrics(t *testing.T) {
+	ctx := t.Context()
+	const (
+		static = "https://static.example.com"
+		probeA = "https://probe-a.sparrow.de"
+		probeC = "https://probe-c.sparrow.de"
+	)
+	cc := NewChecksController(db.NewInMemory(), metrics.New(metrics.Config{}))
+	t.Cleanup(func() { cc.Shutdown(ctx) })
+	cfg := func(targets ...string) runtime.Config {
+		return runtime.Config{Health: &health.Config{Targets: targets, Interval: time.Hour, Timeout: time.Second}}
+	}
+
+	cc.Reconcile(ctx, cfg(static, probeA, probeC))
+	cc.Reconcile(ctx, cfg(static, probeA))
+
+	for _, c := range cc.checks.Iter() {
+		assert.Equal(t, []string{static, probeA}, c.GetConfig().(*health.Config).Targets)
+	}
+}
+
 func TestChecksController_RegisterCheck(t *testing.T) {
 	tests := []struct {
 		name  string

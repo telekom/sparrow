@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/telekom/sparrow/pkg/checks"
 	"github.com/telekom/sparrow/pkg/checks/health"
 
@@ -303,6 +304,35 @@ func TestDNS_UpdateConfig_RemovesTargetWithoutExistingMetrics(t *testing.T) {
 
 	assert.NoError(t, d.UpdateConfig(&Config{}))
 	assert.Empty(t, d.GetConfig().(*Config).Targets)
+}
+
+func TestDNS_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testing.T) {
+	lookupStarted := make(chan struct{})
+	finishLookup := make(chan struct{})
+	d := NewCheck().(*DNS)
+	d.client = &ResolverMock{
+		LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
+			close(lookupStarted)
+			<-finishLookup
+			return []string{exampleIP}, nil
+		},
+		SetDialerFunc: func(d *net.Dialer) {},
+	}
+	assert.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleURL}, Timeout: time.Second}))
+
+	checkDone := make(chan map[string]result, 1)
+	go func() { checkDone <- d.check(t.Context()) }()
+	<-lookupStarted
+
+	updateErr := d.UpdateConfig(&Config{})
+	close(finishLookup)
+	results := <-checkDone
+
+	assert.NoError(t, updateErr)
+	assert.NotContains(t, results, exampleURL)
+	for _, collector := range d.GetMetricCollectors() {
+		assert.Zero(t, testutil.CollectAndCount(collector))
+	}
 }
 
 func TestNewCheck(t *testing.T) {

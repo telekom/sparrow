@@ -14,6 +14,7 @@ import (
 	"github.com/telekom/sparrow/pkg/checks/latency"
 
 	"github.com/jarcoal/httpmock"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -75,6 +76,38 @@ func TestHealth_UpdateConfig_RemovesTargetWithoutExistingMetric(t *testing.T) {
 
 	assert.NoError(t, h.UpdateConfig(&Config{}))
 	assert.Empty(t, h.GetConfig().(*Config).Targets)
+}
+
+func TestHealth_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testing.T) {
+	httpmock.Activate()
+	t.Cleanup(httpmock.DeactivateAndReset)
+
+	const target = "https://removed.example"
+	requestStarted := make(chan struct{})
+	finishRequest := make(chan struct{})
+	responder := httpmock.NewStringResponder(http.StatusOK, "")
+	httpmock.RegisterResponder(http.MethodGet, target, func(req *http.Request) (*http.Response, error) {
+		close(requestStarted)
+		<-finishRequest
+		return responder(req)
+	})
+
+	h := NewCheck().(*Health)
+	assert.NoError(t, h.UpdateConfig(&Config{Targets: []string{target}, Timeout: time.Second}))
+
+	checkDone := make(chan map[string]string, 1)
+	go func() { checkDone <- h.check(t.Context()) }()
+	<-requestStarted
+
+	updateErr := h.UpdateConfig(&Config{})
+	close(finishRequest)
+	results := <-checkDone
+
+	assert.NoError(t, updateErr)
+	assert.NotContains(t, results, target)
+	for _, collector := range h.GetMetricCollectors() {
+		assert.Zero(t, testutil.CollectAndCount(collector))
+	}
 }
 
 func Test_getHealth(t *testing.T) {
