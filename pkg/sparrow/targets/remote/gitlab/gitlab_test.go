@@ -6,8 +6,10 @@ package gitlab
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"testing"
@@ -491,17 +493,38 @@ func TestClient_DeleteFile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp := httpmock.NewStringResponder(tt.mockCode, "")
-			httpmock.RegisterResponder("DELETE", fmt.Sprintf("http://test/api/v4/projects/%d/repository/files/%s", projID, tt.fileName), resp)
+			var gotBody map[string]string
+			httpmock.RegisterResponder("DELETE", fmt.Sprintf("http://test/api/v4/projects/%d/repository/files/%s", projID, tt.fileName),
+				func(req *http.Request) (*http.Response, error) {
+					if err := json.NewDecoder(req.Body).Decode(&gotBody); err != nil {
+						return nil, err
+					}
+					return httpmock.NewStringResponse(tt.mockCode, ""), nil
+				})
 
 			f := remote.File{
 				Name:          tt.fileName,
 				CommitMessage: "Deleted registration file",
 				AuthorName:    "sparrow-test",
 				AuthorEmail:   "sparrow-test@sparrow",
+				Content:       checks.GlobalTarget{Url: "https://test.de"},
 			}
 			if err := g.DeleteFile(context.Background(), f); (err != nil) != tt.wantErr {
 				t.Fatalf("DeleteFile() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if tt.fileName == "" {
+				return
+			}
+			// GitLab's delete-file endpoint takes no content.
+			wantBody := map[string]string{
+				"branch":         fallbackBranch,
+				"commit_message": "Deleted registration file",
+				"author_name":    "sparrow-test",
+				"author_email":   "sparrow-test@sparrow",
+			}
+			if !maps.Equal(gotBody, wantBody) {
+				t.Errorf("DeleteFile() request body = %v, want %v", gotBody, wantBody)
 			}
 		})
 	}
