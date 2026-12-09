@@ -18,6 +18,8 @@ import (
 	"github.com/telekom/sparrow/pkg/checks/latency"
 	"github.com/telekom/sparrow/pkg/checks/runtime"
 	"github.com/telekom/sparrow/pkg/config"
+	"github.com/telekom/sparrow/pkg/db"
+	"github.com/telekom/sparrow/pkg/sparrow/metrics"
 	"github.com/telekom/sparrow/pkg/sparrow/targets"
 	"github.com/telekom/sparrow/pkg/sparrow/targets/interactor"
 	"github.com/telekom/sparrow/pkg/sparrow/targets/remote/gitlab"
@@ -298,6 +300,25 @@ func TestSparrow_enrichTargets(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "global target with an IPv6 literal and port - host is extracted without brackets and port",
+			config: runtime.Config{
+				Dns: &dns.Config{
+					Targets: []string{},
+				},
+			},
+			globalTargets: []checks.GlobalTarget{
+				{
+					Url:      "https://[2001:db8::1]:8080",
+					LastSeen: now,
+				},
+			},
+			expected: runtime.Config{
+				Dns: &dns.Config{
+					Targets: []string{"2001:db8::1"},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -314,4 +335,66 @@ func TestSparrow_enrichTargets(t *testing.T) {
 			assert.Equal(t, tt.expected, got)
 		})
 	}
+}
+
+// TestSparrow_deletedProbe_isForgotten is a regression test for the bug where a deleted
+// probe was never removed from checks because runtimeConfig was stored as the enriched
+// config (containing the probe's URL) instead of the base config.
+func TestSparrow_deletedProbe_isForgotten(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	const (
+		static = "https://static.example.com"
+		probeA = "https://probe-a.sparrow.de"
+		probeB = "https://probe-b.sparrow.de"
+		probeC = "https://probe-c.sparrow.de"
+	)
+
+	mock := &managermock.MockTargetManager{
+		Targets: []checks.GlobalTarget{
+			{Url: probeA, LastSeen: now},
+			{Url: probeB, LastSeen: now},
+			{Url: probeC, LastSeen: now},
+		},
+	}
+	s := &Sparrow{
+		tarMan:     mock,
+		config:     &config.Config{SparrowName: "sparrow.com"},
+		controller: NewChecksController(db.NewInMemory(), metrics.New(metrics.Config{})),
+	}
+	t.Cleanup(func() { s.controller.Shutdown(ctx) })
+
+	baseConfig := runtime.Config{
+		Health: &health.Config{
+			Targets:  []string{static},
+			Interval: time.Hour,
+			Timeout:  5 * time.Second,
+		},
+	}
+
+	s.applyRuntimeConfig(ctx, baseConfig)
+	assert.Equal(t, []string{static, probeA, probeB, probeC}, healthTargets(t, s.controller))
+	assert.Equal(t, []string{static}, baseConfig.Health.Targets, "enrichTargets must not mutate the caller's config")
+	assert.Equal(t, []string{static}, storedHealthTargets(s), "runtimeConfig must not contain global targets")
+
+	mock.Targets = mock.Targets[:2]
+	s.reapplyTargets(ctx)
+	assert.Equal(t, []string{static}, storedHealthTargets(s), "runtimeConfig must not contain global targets")
+}
+
+func storedHealthTargets(s *Sparrow) []string {
+	s.configMutex.RLock()
+	defer s.configMutex.RUnlock()
+	return s.runtimeConfig.Health.Targets
+}
+
+func healthTargets(t *testing.T, cc *ChecksController) []string {
+	t.Helper()
+	for _, c := range cc.checks.Iter() {
+		if cfg, ok := c.GetConfig().(*health.Config); ok {
+			return cfg.Targets
+		}
+	}
+	t.Fatal("health check is not registered")
+	return nil
 }

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -127,21 +126,10 @@ func (s *Sparrow) Run(ctx context.Context) error {
 		select {
 		// New runtime configuration available
 		case cfg := <-s.cRuntime:
-			cfg = s.enrichTargets(ctx, cfg)
-			s.controller.Reconcile(ctx, cfg)
-			s.configMutex.Lock()
-			s.runtimeConfig = cfg
-			s.configMutex.Unlock()
+			s.applyRuntimeConfig(ctx, cfg)
 		// Targets changed
 		case <-s.cTargets:
-			s.configMutex.RLock()
-			cfg := s.runtimeConfig
-			s.configMutex.RUnlock()
-			if !cfg.Empty() {
-				cfg = s.enrichTargets(ctx, cfg)
-				s.controller.Reconcile(ctx, cfg)
-				log.DebugContext(ctx, "Reapplied configuration due to target changes")
-			}
+			s.reapplyTargets(ctx)
 		case <-ctx.Done():
 			s.shutdown(ctx)
 		case err := <-s.cErr:
@@ -159,12 +147,54 @@ func (s *Sparrow) Run(ctx context.Context) error {
 	}
 }
 
+// applyRuntimeConfig stores the runtime configuration without global targets
+// and reconciles the checks with the enriched configuration.
+func (s *Sparrow) applyRuntimeConfig(ctx context.Context, cfg runtime.Config) {
+	s.configMutex.Lock()
+	s.runtimeConfig = cfg
+	s.configMutex.Unlock()
+	s.controller.Reconcile(ctx, s.enrichTargets(ctx, cfg))
+}
+
+// reapplyTargets reconciles the checks with the stored runtime configuration
+// enriched with the current global targets.
+func (s *Sparrow) reapplyTargets(ctx context.Context) {
+	s.configMutex.RLock()
+	cfg := s.runtimeConfig
+	s.configMutex.RUnlock()
+	if cfg.Empty() {
+		return
+	}
+	s.controller.Reconcile(ctx, s.enrichTargets(ctx, cfg))
+	logger.FromContext(ctx).DebugContext(ctx, "Reapplied configuration due to target changes")
+}
+
 // enrichTargets updates the targets of the sparrow's checks with the
 // global targets. Per default, the two target lists are merged.
+// The enriched check configs are copied so that the caller's runtime.Config
+// (and therefore runtimeConfig) is never mutated. Traceroute is not enriched,
+// so its config is still shared with the caller.
 func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime.Config {
 	l := logger.FromContext(ctx)
 	if cfg.Empty() || s.tarMan == nil {
 		return cfg
+	}
+
+	// Deep-copy the pointer fields so we never mutate the stored runtimeConfig.
+	if cfg.Health != nil {
+		h := *cfg.Health
+		h.Targets = slices.Clone(cfg.Health.Targets)
+		cfg.Health = &h
+	}
+	if cfg.Latency != nil {
+		lat := *cfg.Latency
+		lat.Targets = slices.Clone(cfg.Latency.Targets)
+		cfg.Latency = &lat
+	}
+	if cfg.Dns != nil {
+		d := *cfg.Dns
+		d.Targets = slices.Clone(cfg.Dns.Targets)
+		cfg.Dns = &d
 	}
 
 	for _, gt := range s.tarMan.GetTargets() {
@@ -174,8 +204,7 @@ func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime
 			continue
 		}
 
-		// split off hostWithoutPort because it could contain a port
-		hostWithoutPort := strings.Split(u.Host, ":")[0]
+		hostWithoutPort := u.Hostname()
 		if hostWithoutPort == s.config.SparrowName {
 			continue
 		}
