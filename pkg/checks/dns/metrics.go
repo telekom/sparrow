@@ -69,30 +69,21 @@ func (m *metrics) GetCollectors() []prometheus.Collector {
 }
 
 // Set sets the metrics of one lookup target result
-func (m *metrics) Set(target string, results map[string]result, status float64) {
-	m.duration.WithLabelValues(target).Set(results[target].Total)
-	m.histogram.WithLabelValues(target).Observe(results[target].Total)
+func (m *metrics) Set(target string, res result, status float64) {
+	m.duration.WithLabelValues(target).Set(res.Total)
+	m.histogram.WithLabelValues(target).Observe(res.Total)
 	m.status.WithLabelValues(target).Set(status)
 	m.count.WithLabelValues(target).Inc()
 }
 
 // Remove removes the metrics of one lookup target
 func (m *metrics) Remove(target string) error {
-	if !m.status.DeleteLabelValues(target) {
+	found := m.status.DeleteLabelValues(target)
+	found = m.duration.DeleteLabelValues(target) || found
+	found = m.count.DeleteLabelValues(target) || found
+	found = m.histogram.DeleteLabelValues(target) || found
+	if !found {
 		return checks.ErrMetricNotFound{Label: target}
 	}
-
-	if !m.duration.DeleteLabelValues(target) {
-		return checks.ErrMetricNotFound{Label: target}
-	}
-
-	if !m.count.DeleteLabelValues(target) {
-		return checks.ErrMetricNotFound{Label: target}
-	}
-
-	if !m.histogram.DeleteLabelValues(target) {
-		return checks.ErrMetricNotFound{Label: target}
-	}
-
 	return nil
 }

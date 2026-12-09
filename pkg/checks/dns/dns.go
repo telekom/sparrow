@@ -6,6 +6,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"net"
 	"slices"
 	"sync"
@@ -113,9 +114,10 @@ func (d *DNS) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range d.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := d.metrics.Remove(target)
-				if err != nil {
-					return err
+				if err := d.metrics.Remove(target); err != nil {
+					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
+						return err
+					}
 				}
 			}
 		}
@@ -198,14 +200,32 @@ func (d *DNS) check(ctx context.Context) map[string]result {
 			lo.Debug("DNS check completed for target")
 
 			mu.Lock()
-			defer mu.Unlock()
-			d.metrics.Set(target, results, float64(status))
+			res := results[target]
+			mu.Unlock()
+			if !d.recordIfConfigured(target, func() { d.metrics.Set(target, res, float64(status)) }) {
+				mu.Lock()
+				delete(results, target)
+				mu.Unlock()
+			}
 		}()
 	}
 	wg.Wait()
 
 	log.Debug("Successfully resolved names/addresses from all targets")
 	return results
+}
+
+// recordIfConfigured calls record while holding the check's lock if target is still configured,
+// so a target removed while its lookup was running doesn't get its metrics back.
+// It reports whether target is still configured.
+func (d *DNS) recordIfConfigured(target string, record func()) bool {
+	d.Mu.Lock()
+	defer d.Mu.Unlock()
+	if !slices.Contains(d.config.Targets, target) {
+		return false
+	}
+	record()
+	return true
 }
 
 // getDNS performs a DNS resolution for the given address using the specified net.Resolver.

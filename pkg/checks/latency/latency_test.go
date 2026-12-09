@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/telekom/sparrow/pkg/checks"
 
 	"github.com/jarcoal/httpmock"
@@ -318,6 +319,41 @@ func TestLatency_UpdateConfig(t *testing.T) {
 	}
 	if !reflect.DeepEqual(c.config, wantCfg) {
 		t.Errorf("UpdateConfig() = %v, want %v", c.config, wantCfg)
+	}
+}
+
+func TestLatency_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testing.T) {
+	httpmock.Activate()
+	t.Cleanup(httpmock.DeactivateAndReset)
+
+	requestStarted := make(chan struct{})
+	finishRequest := make(chan struct{})
+	responder := httpmock.NewStringResponder(http.StatusOK, "")
+	httpmock.RegisterResponder(http.MethodGet, successURL, func(req *http.Request) (*http.Response, error) {
+		close(requestStarted)
+		<-finishRequest
+		return responder(req)
+	})
+
+	check := NewCheck().(*Latency)
+	assert.NoError(t, check.UpdateConfig(&Config{Targets: []string{successURL}}))
+	check.metrics.count.WithLabelValues(successURL).Inc()
+	check.metrics.histogram.WithLabelValues(successURL).Observe(0.1)
+
+	checkDone := make(chan map[string]result, 1)
+	go func() {
+		checkDone <- check.check(t.Context())
+	}()
+	<-requestStarted
+
+	updateErr := check.UpdateConfig(&Config{})
+	close(finishRequest)
+	results := <-checkDone
+
+	assert.NoError(t, updateErr)
+	assert.NotContains(t, results, successURL)
+	for _, collector := range check.GetMetricCollectors() {
+		assert.Zero(t, testutil.CollectAndCount(collector))
 	}
 }
 

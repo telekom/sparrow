@@ -6,6 +6,7 @@ package latency
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -102,9 +103,10 @@ func (l *Latency) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range l.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := l.metrics.Remove(target)
-				if err != nil {
-					return err
+				if err := l.metrics.Remove(target); err != nil {
+					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
+						return err
+					}
 				}
 			}
 		}
@@ -201,11 +203,17 @@ func (l *Latency) check(ctx context.Context) map[string]result {
 
 			lo.Debug("Successfully got latency status of target")
 			mu.Lock()
-			defer mu.Unlock()
-
-			l.metrics.totalDuration.WithLabelValues(target).Set(results[target].Total)
-			l.metrics.count.WithLabelValues(target).Inc()
-			l.metrics.histogram.WithLabelValues(target).Observe(results[target].Total)
+			res := results[target]
+			mu.Unlock()
+			if !l.recordIfConfigured(target, func() {
+				l.metrics.totalDuration.WithLabelValues(target).Set(res.Total)
+				l.metrics.count.WithLabelValues(target).Inc()
+				l.metrics.histogram.WithLabelValues(target).Observe(res.Total)
+			}) {
+				mu.Lock()
+				delete(results, target)
+				mu.Unlock()
+			}
 		}()
 	}
 
@@ -214,6 +222,19 @@ func (l *Latency) check(ctx context.Context) map[string]result {
 
 	log.Debug("Successfully got latency status from all targets")
 	return results
+}
+
+// recordIfConfigured calls record while holding the check's lock if target is still configured,
+// so a target removed while its request was running doesn't get its metrics back.
+// It reports whether target is still configured.
+func (l *Latency) recordIfConfigured(target string, record func()) bool {
+	l.Mu.Lock()
+	defer l.Mu.Unlock()
+	if !slices.Contains(l.config.Targets, target) {
+		return false
+	}
+	record()
+	return true
 }
 
 // getLatency performs an HTTP get request and returns ok if request succeeds

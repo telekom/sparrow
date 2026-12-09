@@ -6,6 +6,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,9 +108,10 @@ func (h *Health) UpdateConfig(cfg checks.Runtime) error {
 
 		for _, target := range h.config.Targets {
 			if !slices.Contains(c.Targets, target) {
-				err := h.metrics.Remove(target)
-				if err != nil {
-					return err
+				if err := h.metrics.Remove(target); err != nil {
+					if _, ok := errors.AsType[checks.ErrMetricNotFound](err); !ok {
+						return err
+					}
 				}
 			}
 		}
@@ -199,11 +201,11 @@ func (h *Health) check(ctx context.Context) map[string]string {
 			}
 
 			l.Debug("Successfully got health status of target", "status", stateMapping[state])
-			mu.Lock()
-			defer mu.Unlock()
-			results[target] = stateMapping[state]
-
-			h.metrics.WithLabelValues(target).Set(float64(state))
+			if h.recordIfConfigured(target, func() { h.metrics.WithLabelValues(target).Set(float64(state)) }) {
+				mu.Lock()
+				results[target] = stateMapping[state]
+				mu.Unlock()
+			}
 		}()
 	}
 
@@ -212,6 +214,19 @@ func (h *Health) check(ctx context.Context) map[string]string {
 
 	log.Debug("Successfully got health status from all targets")
 	return results
+}
+
+// recordIfConfigured calls record while holding the check's lock if target is still configured,
+// so a target removed while its request was running doesn't get its metrics back.
+// It reports whether target is still configured.
+func (h *Health) recordIfConfigured(target string, record func()) bool {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	if !slices.Contains(h.config.Targets, target) {
+		return false
+	}
+	record()
+	return true
 }
 
 // getHealth performs an HTTP get request and returns ok if status code is 200
