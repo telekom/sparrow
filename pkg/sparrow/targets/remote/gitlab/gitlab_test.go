@@ -494,7 +494,7 @@ func TestClient_DeleteFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var gotBody map[string]string
-			httpmock.RegisterResponder("DELETE", fmt.Sprintf("http://test/api/v4/projects/%d/repository/files/%s", projID, tt.fileName),
+			httpmock.RegisterResponder(http.MethodDelete, fmt.Sprintf("http://test/api/v4/projects/%d/repository/files/%s", projID, tt.fileName),
 				func(req *http.Request) (*http.Response, error) {
 					if err := json.NewDecoder(req.Body).Decode(&gotBody); err != nil {
 						return nil, err
