@@ -17,11 +17,12 @@ import (
 
 	"github.com/jarcoal/httpmock"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
+
 	"github.com/telekom/sparrow/internal/helper"
 	"github.com/telekom/sparrow/internal/logger"
 	"github.com/telekom/sparrow/pkg/checks/health"
 	"github.com/telekom/sparrow/pkg/checks/runtime"
-	"gopkg.in/yaml.v3"
 )
 
 func TestHttpLoader_GetRuntimeConfig(t *testing.T) {
@@ -39,6 +40,22 @@ func TestHttpLoader_GetRuntimeConfig(t *testing.T) {
 		want          runtime.Config
 		wantErr       bool
 	}{
+		{
+			name: "invalid duration",
+			cfg:  &Config{},
+			httpResponder: httpResponder{
+				statusCode: http.StatusOK,
+				response:   httpmock.File("test/data/invalid-duration.yaml").String(),
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty configuration",
+			cfg:  &Config{},
+			httpResponder: httpResponder{
+				statusCode: http.StatusOK,
+			},
+		},
 		{
 			name: "Get runtime configuration",
 			cfg: &Config{
