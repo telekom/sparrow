@@ -31,7 +31,9 @@ type DNS struct {
 	checks.CheckBase
 	config  Config
 	metrics metrics
-	client  Resolver
+	// newResolver creates the resolver for a single run, so that concurrent runs
+	// don't share a resolver configured with another run's timeout.
+	newResolver func(timeout time.Duration) Resolver
 }
 
 func (d *DNS) GetConfig() checks.Runtime {
@@ -56,8 +58,8 @@ func NewCheck() checks.Check {
 		config: Config{
 			Retry: checks.DefaultRetry,
 		},
-		metrics: newMetrics(),
-		client:  NewResolver(),
+		metrics:     newMetrics(),
+		newResolver: NewResolver,
 	}
 }
 
@@ -167,9 +169,7 @@ func (d *DNS) check(ctx context.Context) map[string]result {
 	var wg sync.WaitGroup
 	results := map[string]result{}
 
-	d.client.SetDialer(&net.Dialer{
-		Timeout: cfg.Timeout,
-	})
+	client := d.newResolver(cfg.Timeout)
 
 	log.Debug("Getting dns status for each target in separate routine", "amount", len(cfg.Targets))
 	for _, t := range cfg.Targets {
@@ -178,7 +178,7 @@ func (d *DNS) check(ctx context.Context) map[string]result {
 		lo := log.With("target", target)
 
 		getDNSRetry := helper.Retry(func(ctx context.Context) error {
-			res, err := getDNS(ctx, d.client, target)
+			res, err := getDNS(ctx, client, target)
 			mu.Lock()
 			defer mu.Unlock()
 			results[target] = res

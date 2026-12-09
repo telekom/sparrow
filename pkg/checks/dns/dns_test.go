@@ -7,13 +7,13 @@ package dns
 import (
 	"context"
 	"fmt"
-	"net"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 	"github.com/telekom/sparrow/pkg/checks"
 	"github.com/telekom/sparrow/pkg/checks/health"
 
@@ -53,12 +53,11 @@ func TestDNS_Run(t *testing.T) {
 			name: "success with one target lookup",
 			mockSetup: func() *DNS {
 				c := newCommonDNS()
-				c.client = &ResolverMock{
+				c.newResolver = staticResolver(&ResolverMock{
 					LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
 						return []string{exampleIP}, nil
 					},
-					SetDialerFunc: func(d *net.Dialer) {},
-				}
+				})
 				return c
 			},
 			targets: []string{exampleURL},
@@ -68,16 +67,15 @@ func TestDNS_Run(t *testing.T) {
 				},
 			},
 		},
-		{ //nolint:dupl // normal lookup
+		{
 			name: "success with multiple target lookups",
 			mockSetup: func() *DNS {
 				c := newCommonDNS()
-				c.client = &ResolverMock{
+				c.newResolver = staticResolver(&ResolverMock{
 					LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
 						return []string{exampleIP, sparrowIP}, nil
 					},
-					SetDialerFunc: func(d *net.Dialer) {},
-				}
+				})
 				return c
 			},
 			targets: []string{exampleURL, sparrowURL},
@@ -88,16 +86,15 @@ func TestDNS_Run(t *testing.T) {
 				},
 			},
 		},
-		{ //nolint:dupl // reverse lookup
+		{
 			name: "success with multiple target reverse lookups",
 			mockSetup: func() *DNS {
 				c := newCommonDNS()
-				c.client = &ResolverMock{
+				c.newResolver = staticResolver(&ResolverMock{
 					LookupAddrFunc: func(ctx context.Context, addr string) ([]string, error) {
 						return []string{exampleURL, sparrowURL}, nil
 					},
-					SetDialerFunc: func(d *net.Dialer) {},
-				}
+				})
 				return c
 			},
 			targets: []string{exampleIP, sparrowIP},
@@ -112,12 +109,11 @@ func TestDNS_Run(t *testing.T) {
 			name: "error - lookup failure for a target",
 			mockSetup: func() *DNS {
 				c := newCommonDNS()
-				c.client = &ResolverMock{
+				c.newResolver = staticResolver(&ResolverMock{
 					LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
 						return nil, fmt.Errorf("lookup failed")
 					},
-					SetDialerFunc: func(d *net.Dialer) {},
-				}
+				})
 				return c
 			},
 			targets: []string{exampleURL},
@@ -131,12 +127,11 @@ func TestDNS_Run(t *testing.T) {
 			name: "error - timeout scenario for a target",
 			mockSetup: func() *DNS {
 				c := newCommonDNS()
-				c.client = &ResolverMock{
+				c.newResolver = staticResolver(&ResolverMock{
 					LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
 						return nil, fmt.Errorf("context deadline exceeded")
 					},
-					SetDialerFunc: func(d *net.Dialer) {},
-				}
+				})
 				return c
 			},
 			targets: []string{exampleURL},
@@ -310,14 +305,13 @@ func TestDNS_RemovedTargetDoesNotRecreateMetricsAfterInFlightCheck(t *testing.T)
 	lookupStarted := make(chan struct{})
 	finishLookup := make(chan struct{})
 	d := NewCheck().(*DNS)
-	d.client = &ResolverMock{
+	d.newResolver = staticResolver(&ResolverMock{
 		LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
 			close(lookupStarted)
 			<-finishLookup
 			return []string{exampleIP}, nil
 		},
-		SetDialerFunc: func(d *net.Dialer) {},
-	}
+	})
 	assert.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleURL}, Timeout: time.Second}))
 
 	checkDone := make(chan map[string]result, 1)
@@ -342,8 +336,49 @@ func TestNewCheck(t *testing.T) {
 	}
 }
 
+// Overlapping runs used to reconfigure one shared resolver; run with -race to catch regressions.
+func TestDNS_check_OverlappingRunsDoNotShareResolver(t *testing.T) {
+	d := NewCheck().(*DNS)
+	require.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleIP, exampleURL}, Timeout: time.Second}))
+
+	// A canceled context makes the lookups fail without network access.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { d.check(ctx) })
+	}
+	wg.Wait()
+}
+
+func TestDNS_check_CreatesResolverWithConfiguredTimeout(t *testing.T) {
+	const timeout = 3 * time.Second
+	var got []time.Duration
+	d := newCommonDNS()
+	d.newResolver = func(timeout time.Duration) Resolver {
+		got = append(got, timeout)
+		return &ResolverMock{
+			LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
+				return []string{exampleIP}, nil
+			},
+		}
+	}
+	require.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleURL, sparrowURL}, Timeout: timeout}))
+
+	d.check(t.Context())
+	d.check(t.Context())
+
+	assert.Equal(t, []time.Duration{timeout, timeout}, got)
+}
+
 func stringPointer(s string) *string {
 	return &s
+}
+
+// staticResolver returns a resolver factory that always returns r.
+func staticResolver(r Resolver) func(time.Duration) Resolver {
+	return func(time.Duration) Resolver { return r }
 }
 
 func newCommonDNS() *DNS {

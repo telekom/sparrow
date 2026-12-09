@@ -5,7 +5,6 @@ package dns
 
 import (
 	"context"
-	"net"
 	"sync"
 )
 
@@ -25,9 +24,6 @@ var _ Resolver = &ResolverMock{}
 //			LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
 //				panic("mock out the LookupHost method")
 //			},
-//			SetDialerFunc: func(d *net.Dialer)  {
-//				panic("mock out the SetDialer method")
-//			},
 //		}
 //
 //		// use mockedResolver in code that requires Resolver
@@ -40,9 +36,6 @@ type ResolverMock struct {
 
 	// LookupHostFunc mocks the LookupHost method.
 	LookupHostFunc func(ctx context.Context, addr string) ([]string, error)
-
-	// SetDialerFunc mocks the SetDialer method.
-	SetDialerFunc func(d *net.Dialer)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -60,15 +53,9 @@ type ResolverMock struct {
 			// Addr is the addr argument value.
 			Addr string
 		}
-		// SetDialer holds details about calls to the SetDialer method.
-		SetDialer []struct {
-			// D is the d argument value.
-			D *net.Dialer
-		}
 	}
 	lockLookupAddr sync.RWMutex
 	lockLookupHost sync.RWMutex
-	lockSetDialer  sync.RWMutex
 }
 
 // LookupAddr calls LookupAddrFunc.
@@ -140,37 +127,5 @@ func (mock *ResolverMock) LookupHostCalls() []struct {
 	mock.lockLookupHost.RLock()
 	calls = mock.calls.LookupHost
 	mock.lockLookupHost.RUnlock()
-	return calls
-}
-
-// SetDialer calls SetDialerFunc.
-func (mock *ResolverMock) SetDialer(d *net.Dialer) {
-	if mock.SetDialerFunc == nil {
-		panic("ResolverMock.SetDialerFunc: method is nil but Resolver.SetDialer was just called")
-	}
-	callInfo := struct {
-		D *net.Dialer
-	}{
-		D: d,
-	}
-	mock.lockSetDialer.Lock()
-	mock.calls.SetDialer = append(mock.calls.SetDialer, callInfo)
-	mock.lockSetDialer.Unlock()
-	mock.SetDialerFunc(d)
-}
-
-// SetDialerCalls gets all the calls that were made to SetDialer.
-// Check the length with:
-//
-//	len(mockedResolver.SetDialerCalls())
-func (mock *ResolverMock) SetDialerCalls() []struct {
-	D *net.Dialer
-} {
-	var calls []struct {
-		D *net.Dialer
-	}
-	mock.lockSetDialer.RLock()
-	calls = mock.calls.SetDialer
-	mock.lockSetDialer.RUnlock()
 	return calls
 }
