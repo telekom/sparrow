@@ -29,8 +29,12 @@ type manager struct {
 	targets []checks.GlobalTarget
 	// mu is used for mutex locking/unlocking
 	mu sync.RWMutex
-	// done is used to signal the reconciliation routine to stop
+	// done is closed to signal the reconciliation routine to stop
 	done chan struct{}
+	// stopDone ensures done is only closed once
+	stopDone sync.Once
+	// stopped is set once Shutdown was called; it discards fetches that were still in flight
+	stopped bool
 	// targetsChanged is used to signal when the target list changes
 	targetsChanged chan<- struct{}
 	// name is the DNS name used for self-registration
@@ -71,7 +75,7 @@ func NewManager(name string, cfg TargetManagerConfig, mp smetrics.Provider, targ
 		name:            name,
 		cfg:             cfg.General,
 		mu:              sync.RWMutex{},
-		done:            make(chan struct{}, 1),
+		done:            make(chan struct{}),
 		targetsChanged:  targetsChanged,
 		interactor:      cfg.Type.Interactor(&cfg.Config),
 		metrics:         m,
@@ -137,6 +141,8 @@ func (t *manager) GetTargets() []checks.GlobalTarget {
 func (t *manager) Shutdown(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.stopped = true
+	defer t.stopDone.Do(func() { close(t.done) })
 
 	errC := ctx.Err()
 	log := logger.FromContext(ctx)
@@ -159,12 +165,6 @@ func (t *manager) Shutdown(ctx context.Context) error {
 		log.InfoContext(ctx, "Successfully unregistered as global target")
 	}
 
-	select {
-	case t.done <- struct{}{}:
-		log.DebugContext(ctx, "Stopping gitlab reconciliation routine")
-	default:
-	}
-
 	return nil
 }
 
@@ -175,6 +175,9 @@ func (t *manager) register(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if t.stopped {
+		return nil
+	}
 	if t.registered {
 		log.DebugContext(ctx, "Already registered as global target")
 		return nil
@@ -205,6 +208,9 @@ func (t *manager) update(ctx context.Context) error {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.stopped {
+		return nil
+	}
 	if !t.registered {
 		log.DebugContext(ctx, "Not registered as global target, no update done.")
 		return nil
@@ -230,21 +236,28 @@ func (t *manager) update(ctx context.Context) error {
 // If the targets were changed, it notifies the sparrow instance
 func (t *manager) refreshTargets(ctx context.Context) error {
 	log := logger.FromContext(ctx)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var healthyTargets []checks.GlobalTarget
+
+	// The fetch runs without the lock, so a slow backend doesn't block GetTargets.
+	// register, update and Shutdown still hold it during their requests.
 	targets, err := t.interactor.FetchFiles(ctx)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to update global targets", "error", err)
+		// The previously known targets are retained on error.
 		return err
 	}
 
+	// Snapshot the registration state for the self-discovery check below.
+	t.mu.RLock()
+	registered := t.registered
+	t.mu.RUnlock()
+
+	var healthyTargets []checks.GlobalTarget
+	foundSelf := false
 	// filter unhealthy targets - this may be removed in the future
 	for _, target := range targets {
-		if !t.registered && target.Url == fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name) {
+		if !registered && target.Url == fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name) {
 			log.DebugContext(ctx, "Found self as global target", "lastSeenMinsAgo", time.Since(target.LastSeen).Minutes())
-			t.registered = true
-			t.metrics.registered.Set(1)
+			foundSelf = true
 		}
 
 		if t.cfg.UnhealthyThreshold == 0 {
@@ -259,12 +272,22 @@ func (t *manager) refreshTargets(ctx context.Context) error {
 		healthyTargets = append(healthyTargets, target)
 	}
 
-	// Check if targets have changed
-	oldTargets := t.targets
-	targetsChanged := t.targetsHaveChanged(oldTargets, healthyTargets)
-
+	// Only the in-memory state swap is guarded by the lock.
+	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		log.DebugContext(ctx, "Discarding fetched targets, target manager was shut down")
+		return nil
+	}
+	if foundSelf && !t.registered {
+		t.registered = true
+		t.metrics.registered.Set(1)
+	}
+	targetsChanged := t.targetsHaveChanged(t.targets, healthyTargets)
 	t.targets = healthyTargets
-	log.DebugContext(ctx, "Updated global targets", "targets", len(t.targets))
+	t.mu.Unlock()
+
+	log.DebugContext(ctx, "Updated global targets", "targets", len(healthyTargets))
 
 	// Signal targets changed if there was a change and channel is available
 	if targetsChanged && t.targetsChanged != nil {

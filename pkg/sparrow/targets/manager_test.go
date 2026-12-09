@@ -9,13 +9,42 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/telekom/sparrow/pkg/checks"
-
+	"github.com/telekom/sparrow/pkg/sparrow/targets/remote"
 	remotemock "github.com/telekom/sparrow/pkg/sparrow/targets/remote/test"
 )
+
+// blockingInteractor blocks inside FetchFiles until release is closed, so tests
+// can observe behavior while a remote fetch is in progress. It signals started
+// once the first fetch has begun.
+type blockingInteractor struct {
+	started     chan struct{}
+	release     chan struct{}
+	startedOnce sync.Once
+	deleted     atomic.Bool
+}
+
+func (b *blockingInteractor) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) {
+	b.startedOnce.Do(func() { close(b.started) })
+	select {
+	case <-b.release:
+		return []checks.GlobalTarget{{Url: "https://test", LastSeen: time.Now()}}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (b *blockingInteractor) PutFile(context.Context, remote.File) error  { return nil }
+func (b *blockingInteractor) PostFile(context.Context, remote.File) error { return nil }
+func (b *blockingInteractor) DeleteFile(context.Context, remote.File) error {
+	b.deleted.Store(true)
+	return nil
+}
 
 const (
 	testCheckInterval        = 100 * time.Millisecond
@@ -98,13 +127,13 @@ func Test_gitlabTargetManager_refreshTargets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			remote := remotemock.New(tt.mockTargets)
+			interactor := remotemock.New(tt.mockTargets)
 			if tt.wantErr != nil {
-				remote.SetFetchFilesErr(tt.wantErr)
+				interactor.SetFetchFilesErr(tt.wantErr)
 			}
 			gtm := &manager{
 				targets:        nil,
-				interactor:     remote,
+				interactor:     interactor,
 				name:           "test",
 				cfg:            General{UnhealthyThreshold: time.Hour, Scheme: "https"},
 				metrics:        newMetrics(),
@@ -175,10 +204,10 @@ func Test_gitlabTargetManager_refreshTargets_No_Threshold(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			remote := remotemock.New(tt.mockTargets)
+			interactor := remotemock.New(tt.mockTargets)
 			gtm := &manager{
 				targets:        nil,
-				interactor:     remote,
+				interactor:     interactor,
 				name:           "test",
 				cfg:            General{UnhealthyThreshold: 0, Scheme: "https"},
 				metrics:        newMetrics(),
@@ -817,6 +846,102 @@ func Test_gitlabTargetManager_Reconcile_No_Registration_No_Update(t *testing.T) 
 	}
 }
 
+// Test_manager_refreshTargets_DoesNotBlockReaders verifies that the remote
+// fetch in refreshTargets does not hold the lock, so GetTargets (and therefore
+// the sparrow main loop) stays responsive even while a slow backend is being
+// queried.
+func Test_manager_refreshTargets_DoesNotBlockReaders(t *testing.T) {
+	bi := &blockingInteractor{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	gtm := &manager{
+		interactor:     bi,
+		name:           "test",
+		cfg:            General{UnhealthyThreshold: time.Hour, Scheme: "https"},
+		metrics:        newMetrics(),
+		targetsChanged: nil,
+	}
+
+	refreshDone := make(chan struct{})
+	go func() {
+		_ = gtm.refreshTargets(context.Background())
+		close(refreshDone)
+	}()
+
+	// Wait until the fetch is in progress; if the lock were held across the
+	// fetch, GetTargets below would block until release.
+	<-bi.started
+
+	got := make(chan int, 1)
+	go func() { got <- len(gtm.GetTargets()) }()
+
+	select {
+	case <-got:
+		// GetTargets returned promptly: the lock is not held during the fetch.
+	case <-time.After(time.Second):
+		t.Fatal("GetTargets() blocked while refreshTargets was fetching")
+	}
+
+	close(bi.release)
+	<-refreshDone
+
+	if len(gtm.GetTargets()) != 1 {
+		t.Fatalf("expected 1 target after refresh, got %d", len(gtm.GetTargets()))
+	}
+}
+
+// Test_manager_Shutdown_DuringFetch verifies that a fetch still in flight when
+// Shutdown runs neither re-registers the instance nor keeps Reconcile running.
+func Test_manager_Shutdown_DuringFetch(t *testing.T) {
+	bi := &blockingInteractor{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	gtm := &manager{
+		interactor: bi,
+		name:       "test",
+		done:       make(chan struct{}),
+		registered: true,
+		cfg:        General{CheckInterval: 10 * time.Millisecond, UnhealthyThreshold: time.Hour, Scheme: "https"},
+		metrics:    newMetrics(),
+	}
+	gtm.metrics.registered.Set(1)
+
+	reconcileDone := make(chan error, 1)
+	go func() { reconcileDone <- gtm.Reconcile(t.Context()) }()
+	<-bi.started
+
+	if err := gtm.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if !bi.deleted.Load() {
+		t.Error("Shutdown() did not delete the registration file")
+	}
+	close(bi.release)
+
+	select {
+	case err := <-reconcileDone:
+		if err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Reconcile() did not stop after Shutdown")
+	}
+
+	gtm.mu.RLock()
+	defer gtm.mu.RUnlock()
+	if gtm.registered {
+		t.Error("fetch in flight during Shutdown re-registered the instance")
+	}
+	if got := testutil.ToFloat64(gtm.metrics.registered); got != 0 {
+		t.Errorf("registered metric = %v, want 0", got)
+	}
+	if len(gtm.targets) != 0 {
+		t.Errorf("targets of a fetch in flight during Shutdown were stored: %v", gtm.targets)
+	}
+}
+
 func mockGitlabTargetManager(g *remotemock.MockClient, name string) *manager { //nolint: unparam // irrelevant
 	return &manager{
 		targets:        nil,
@@ -981,10 +1106,10 @@ func TestManagerTargetsChangedChannelNil(t *testing.T) {
 		{Url: "https://test-nil-2.example", LastSeen: now},
 	}
 
-	remote := remotemock.New(targets)
+	interactor := remotemock.New(targets)
 	gtm := &manager{
 		targets:        nil,
-		interactor:     remote,
+		interactor:     interactor,
 		name:           "test",
 		cfg:            General{UnhealthyThreshold: time.Hour, Scheme: "https"},
 		metrics:        newMetrics(),
@@ -1018,10 +1143,10 @@ func TestManagerTargetsChangedChannelFull(t *testing.T) {
 		{Url: "https://test-full.example", LastSeen: now},
 	}
 
-	remote := remotemock.New(targets)
+	interactor := remotemock.New(targets)
 	gtm := &manager{
 		targets:        nil,
-		interactor:     remote,
+		interactor:     interactor,
 		name:           "test",
 		cfg:            General{UnhealthyThreshold: time.Hour, Scheme: "https"},
 		metrics:        newMetrics(),

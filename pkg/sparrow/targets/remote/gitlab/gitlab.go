@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/telekom/sparrow/pkg/checks"
@@ -33,6 +34,8 @@ type client struct {
 	config Config
 	// client is the http client used to interact with the gitlab instance
 	client *http.Client
+	// branchMu guards config.Branch, which is resolved lazily if not configured
+	branchMu sync.Mutex
 }
 
 // Config contains the configuration for the gitlab client
@@ -58,24 +61,57 @@ func (e apiError) Error() string {
 	return fmt.Sprintf("gitlab API sent an unexpected status code (%d) with the following error message: %s", e.code, e.message)
 }
 
-// New creates a new gitlab client
+// New creates a new gitlab client.
+// If no branch is configured, the default branch is resolved lazily on first
+// use (see branchName) rather than during construction, so that a slow or
+// unreachable GitLab instance cannot block sparrow startup.
 func New(cfg Config) remote.Interactor {
-	c := &client{
+	return &client{
 		config: cfg,
 		client: &http.Client{
 			Timeout: 30 * time.Second,
 		},
 	}
-	if c.config.Branch == "" {
-		c.config.Branch = c.fetchDefaultBranch()
+}
+
+// branchName returns the branch to operate on. If no branch was configured it
+// resolves the repository's default branch from GitLab using the caller's
+// context. The lock is not held during the request, so callers with a short
+// deadline don't wait behind a slow resolution. Transient errors are not
+// cached, so the lookup is retried on the next call.
+func (c *client) branchName(ctx context.Context) (string, error) {
+	c.branchMu.Lock()
+	branch := c.config.Branch
+	c.branchMu.Unlock()
+	if branch != "" {
+		return branch, nil
 	}
-	return c
+
+	branch, err := c.fetchDefaultBranch(ctx)
+	if errors.Is(err, errNoProjectAccess) {
+		return fallbackBranch, nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	c.branchMu.Lock()
+	defer c.branchMu.Unlock()
+	if c.config.Branch == "" {
+		c.config.Branch = branch
+	}
+	return c.config.Branch, nil
 }
 
 // FetchFiles fetches the files from the global targets repository from the configured gitlab repository
 func (c *client) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) {
 	log := logger.FromContext(ctx)
-	fl, err := c.fetchFileList(ctx)
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return nil, err
+	}
+	fl, err := c.fetchFileList(ctx, branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to fetch files", "error", err)
 		return nil, err
@@ -83,7 +119,7 @@ func (c *client) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) 
 
 	var result []checks.GlobalTarget
 	for _, f := range fl {
-		gl, err := c.fetchFile(ctx, f)
+		gl, err := c.fetchFile(ctx, f, branch)
 		if err != nil {
 			log.ErrorContext(ctx, "Failed fetching files", "error", err)
 			return nil, err
@@ -95,7 +131,7 @@ func (c *client) FetchFiles(ctx context.Context) ([]checks.GlobalTarget, error) 
 }
 
 // fetchFile fetches the file from the global targets repository from the configured gitlab repository
-func (c *client) fetchFile(ctx context.Context, f string) (checks.GlobalTarget, error) {
+func (c *client) fetchFile(ctx context.Context, f, branch string) (checks.GlobalTarget, error) {
 	log := logger.FromContext(ctx).With("file", f)
 	var res checks.GlobalTarget
 	// URL encode the name
@@ -118,7 +154,7 @@ func (c *client) fetchFile(ctx context.Context, f string) (checks.GlobalTarget, 
 	req.Header.Add("PRIVATE-TOKEN", c.config.Token)
 	req.Header.Add("Content-Type", "application/json")
 	query := req.URL.Query()
-	query.Add("ref", c.config.Branch)
+	query.Add("ref", branch)
 	req.URL.RawQuery = query.Encode()
 
 	resp, err := c.client.Do(req)
@@ -148,7 +184,7 @@ func (c *client) fetchFile(ctx context.Context, f string) (checks.GlobalTarget, 
 
 // fetchFileList fetches the filenames from the global targets repository from the configured gitlab repository,
 // so they may be fetched individually
-func (c *client) fetchFileList(ctx context.Context) ([]string, error) {
+func (c *client) fetchFileList(ctx context.Context, branch string) ([]string, error) {
 	log := logger.FromContext(ctx)
 	log.DebugContext(ctx, "Preparing to fetch file list from gitlab")
 
@@ -163,7 +199,7 @@ func (c *client) fetchFileList(ctx context.Context) ([]string, error) {
 	query.Set("order_by", "id")
 	query.Set("sort", "asc")
 
-	query.Set("ref", c.config.Branch)
+	query.Set("ref", branch)
 	reqUrl.RawQuery = query.Encode()
 
 	return c.fetchNextFileList(ctx, reqUrl.String())
@@ -235,9 +271,14 @@ func (c *client) PutFile(ctx context.Context, file remote.File) error { //nolint
 	log := logger.FromContext(ctx)
 	log.DebugContext(ctx, "Registering sparrow instance to gitlab")
 
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return err
+	}
 	// chose method based on whether the registration has already happened
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(c.config.Branch)
+	b, err := file.Serialize(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err
@@ -280,9 +321,14 @@ func (c *client) PostFile(ctx context.Context, file remote.File) error { //nolin
 	log := logger.FromContext(ctx)
 	log.DebugContext(ctx, "Posting registration file to gitlab")
 
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return err
+	}
 	// chose method based on whether the registration has already happened
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(c.config.Branch)
+	b, err := file.Serialize(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err
@@ -328,8 +374,13 @@ func (c *client) DeleteFile(ctx context.Context, file remote.File) error { //nol
 	}
 
 	log.DebugContext(ctx, "Deleting file from gitlab")
+	branch, err := c.branchName(ctx)
+	if err != nil {
+		log.ErrorContext(ctx, "Failed to determine branch", "error", err)
+		return err
+	}
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(c.config.Branch)
+	b, err := file.Serialize(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err
@@ -370,29 +421,28 @@ func (c *client) DeleteFile(ctx context.Context, file remote.File) error { //nol
 // fallbackBranch is the branch to use if no default branch is found
 const fallbackBranch = "main"
 
-// branch is a struct to decode the branches from the gitlab API
-type branch struct {
-	// Name is the name of the branch
-	Name string `json:"name"`
-	// Default is true if the branch is the default branch
-	Default bool `json:"default"`
+// project is the part of a GitLab project returned by the projects API that sparrow uses
+type project struct {
+	DefaultBranch string `json:"default_branch"`
 }
 
-// fetchDefaultBranch fetches the default branch from the gitlab API
-func (c *client) fetchDefaultBranch() string {
-	ctx := context.Background()
+// fetchDefaultBranch fetches the project's default branch from the gitlab API.
+// Transient errors (network, 5xx, 408, 429) are returned so the lookup is retried.
+// The fallback branch is used if GitLab rejects the request permanently, for
+// example because the token can't read the project, or reports no default branch.
+func (c *client) fetchDefaultBranch(ctx context.Context) (string, error) {
 	log := logger.FromContext(ctx).With("gitlab", c.config.BaseURL)
 
 	log.DebugContext(ctx, "No branch configured, fetching default branch")
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodGet,
-		fmt.Sprintf("%s/api/v4/projects/%d/repository/branches", c.config.BaseURL, c.config.ProjectID),
+		fmt.Sprintf("%s/api/v4/projects/%d", c.config.BaseURL, c.config.ProjectID),
 		http.NoBody,
 	)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
-		return fallbackBranch
+		return "", err
 	}
 
 	req.Header.Add("PRIVATE-TOKEN", c.config.Token)
@@ -400,35 +450,49 @@ func (c *client) fetchDefaultBranch() string {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		log.ErrorContext(ctx, "Failed to fetch branches", "error", err)
-		return fallbackBranch
+		log.ErrorContext(ctx, "Failed to fetch project", "error", err)
+		return "", err
 	}
-
 	defer func() {
-		err = errors.Join(err, resp.Body.Close())
+		if cErr := resp.Body.Close(); cErr != nil {
+			log.WarnContext(ctx, "Failed to close response body", "error", cErr)
+		}
 	}()
 
-	if resp.StatusCode != http.StatusOK {
-		log.ErrorContext(ctx, "Failed to fetch branches", "status", resp.Status)
-		return fallbackBranch
+	switch {
+	case resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		log.WarnContext(ctx, "Token cannot read the project", "status", resp.Status)
+		return "", errNoProjectAccess
+	case isPermanentClientError(resp.StatusCode):
+		log.WarnContext(ctx, "Cannot read the default branch, using fallback", "status", resp.Status, "fallback", fallbackBranch)
+		return fallbackBranch, nil
+	default:
+		log.ErrorContext(ctx, "Failed to fetch project", "status", resp.Status)
+		return "", toError(resp)
 	}
 
-	var branches []branch
-	err = json.NewDecoder(resp.Body).Decode(&branches)
-	if err != nil {
-		log.ErrorContext(ctx, "Failed to decode branches", "error", err)
-		return fallbackBranch
+	var p project
+	if err = json.NewDecoder(resp.Body).Decode(&p); err != nil {
+		log.ErrorContext(ctx, "Failed to decode project", "error", err)
+		return "", err
 	}
 
-	for _, b := range branches {
-		if b.Default {
-			log.DebugContext(ctx, "Successfully fetched default branch", "branch", b.Name)
-			return b.Name
-		}
+	if p.DefaultBranch == "" {
+		log.WarnContext(ctx, "No default branch found, using fallback", "fallback", fallbackBranch)
+		return fallbackBranch, nil
 	}
+	log.DebugContext(ctx, "Successfully fetched default branch", "branch", p.DefaultBranch)
+	return p.DefaultBranch, nil
+}
 
-	log.WarnContext(ctx, "No default branch found, using fallback", "fallback", fallbackBranch)
-	return fallbackBranch
+// errNoProjectAccess is returned when the token is rejected (401/403) while reading the project.
+// The token may only be briefly broken, so the fallback branch is used without caching it.
+var errNoProjectAccess = errors.New("token cannot read the project")
+
+// isPermanentClientError reports whether a 4xx status won't change on retry.
+func isPermanentClientError(code int) bool {
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
 // toError reads the error response from the gitlab API
