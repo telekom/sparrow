@@ -54,13 +54,26 @@ func (f *File) Serialize(branch string) (b []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]string{
-		"branch":         branch,
-		"author_email":   f.AuthorEmail,
-		"author_name":    f.AuthorName,
-		"content":        string(content),
-		"commit_message": f.CommitMessage,
+
+	return json.Marshal(commitPayload{
+		Branch:        branch,
+		AuthorEmail:   f.AuthorEmail,
+		AuthorName:    f.AuthorName,
+		Content:       string(content),
+		CommitMessage: f.CommitMessage,
 	})
+}
+
+// commitPayload is the request body for creating, updating, or deleting a file.
+type commitPayload struct {
+	Branch string `json:"branch"`
+	// The author fields are omitted when empty so GitLab uses the token owner. With signed
+	// web commits, GitLab rejects any other author:
+	// https://docs.gitlab.com/user/project/repository/signed_commits/web_commits/#commits-created-using-rest-api
+	AuthorEmail   string `json:"author_email,omitempty"`
+	AuthorName    string `json:"author_name,omitempty"`
+	Content       string `json:"content"`
+	CommitMessage string `json:"commit_message"`
 }
 
 // SetFileName sets the filename of the File

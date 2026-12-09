@@ -146,9 +146,7 @@ func (t *manager) Shutdown(ctx context.Context) error {
 
 	if t.registered {
 		f := remote.File{
-			AuthorEmail:   fmt.Sprintf("%s@sparrow", t.name),
-			AuthorName:    t.name,
-			CommitMessage: "Unregistering global target",
+			CommitMessage: fmt.Sprintf("Unregistering global target %s", t.name),
 		}
 		f.SetFileName(fmt.Sprintf("%s.json", t.name))
 		err := t.interactor.DeleteFile(ctxS, f)
@@ -183,9 +181,7 @@ func (t *manager) register(ctx context.Context) error {
 	}
 
 	f := remote.File{
-		AuthorEmail:   fmt.Sprintf("%s@sparrow", t.name),
-		AuthorName:    t.name,
-		CommitMessage: "Initial registration",
+		CommitMessage: fmt.Sprintf("Initial registration for %s", t.name),
 		Content:       checks.GlobalTarget{Url: fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name), LastSeen: time.Now().UTC()},
 	}
 	f.SetFileName(fmt.Sprintf("%s.json", t.name))
@@ -215,9 +211,7 @@ func (t *manager) update(ctx context.Context) error {
 	}
 
 	f := remote.File{
-		AuthorEmail:   fmt.Sprintf("%s@sparrow", t.name),
-		AuthorName:    t.name,
-		CommitMessage: "Updated registration",
+		CommitMessage: fmt.Sprintf("Updated registration for %s", t.name),
 		Content:       checks.GlobalTarget{Url: fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name), LastSeen: time.Now().UTC()},
 	}
 	f.SetFileName(fmt.Sprintf("%s.json", t.name))

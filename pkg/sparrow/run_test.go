@@ -6,6 +6,7 @@ package sparrow
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -72,35 +73,78 @@ func TestSparrow_Run_FullComponentStart(t *testing.T) {
 	}
 }
 
-// TestSparrow_Run_ContextCancel tests that after a context cancels the Run method
-// will return an error and all started components will be shut down.
+// TestSparrow_Run_ContextCancel tests that a canceled context shuts the sparrow
+// down cleanly and Run returns no error.
 func TestSparrow_Run_ContextCancel(t *testing.T) {
-	c := &config.Config{
-		Api: api.Config{ListeningAddress: ":9090"},
+	s := newRunTestSparrow(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.Run(ctx) }()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	if err := waitForRun(t, errCh); err != nil {
+		t.Fatalf("Sparrow.Run() error = %v, want nil", err)
+	}
+}
+
+// TestSparrow_Run_ContextCancel_ShutdownError tests that Run returns the error
+// of a failed shutdown after the context was canceled.
+func TestSparrow_Run_ContextCancel_ShutdownError(t *testing.T) {
+	s := newRunTestSparrow(t)
+	errUnregister := errors.New("failed to unregister")
+	s.tarMan = &managermock.MockTargetManager{ShutdownErr: errUnregister}
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.Run(ctx) }()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	if err := waitForRun(t, errCh); !errors.Is(err, errUnregister) {
+		t.Fatalf("Sparrow.Run() error = %v, want %v", err, errUnregister)
+	}
+}
+
+// TestSparrow_Run_ComponentError tests that Run returns the error of the component that caused the shutdown.
+func TestSparrow_Run_ComponentError(t *testing.T) {
+	s := newRunTestSparrow(t)
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.Run(t.Context()) }()
+
+	time.Sleep(10 * time.Millisecond)
+	errComponent := errors.New("component failed")
+	s.cErr <- errComponent
+
+	if err := waitForRun(t, errCh); !errors.Is(err, errComponent) {
+		t.Fatalf("Sparrow.Run() error = %v, want %v", err, errComponent)
+	}
+}
+
+func newRunTestSparrow(t *testing.T) *Sparrow {
+	t.Helper()
+	s := New(&config.Config{
+		Api: api.Config{ListeningAddress: ":0"},
 		Loader: config.LoaderConfig{
 			Type:     "file",
 			File:     config.FileLoaderConfig{Path: "../config/test/data/config.yaml"},
 			Interval: time.Second * 1,
 		},
-	}
-
-	s := New(c)
+	})
 	s.tarMan = &managermock.MockTargetManager{}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		err := s.Run(ctx)
-		t.Logf("Sparrow exited with error: %v", err)
-		if err == nil {
-			t.Error("Sparrow.Run() should have errored out, no error received")
-		}
-	}()
+	return s
+}
 
-	t.Log("Running sparrow for 10ms")
-	time.Sleep(time.Millisecond * 10)
-
-	t.Log("Canceling context and waiting for shutdown")
-	cancel()
-	time.Sleep(time.Millisecond * 30)
+func waitForRun(t *testing.T, errCh <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Sparrow.Run() did not return after shutdown")
+		return nil
+	}
 }
 
 // TestSparrow_enrichTargets tests that the enrichTargets method

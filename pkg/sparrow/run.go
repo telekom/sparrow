@@ -6,6 +6,7 @@ package sparrow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -44,8 +45,8 @@ type Sparrow struct {
 	cRuntime chan runtime.Config
 	// cErr is used to handle non-recoverable errors of the sparrow components
 	cErr chan error
-	// cDone is used to signal that the sparrow was shut down because of an error
-	cDone chan struct{}
+	// cDone receives the result of the shutdown once it is complete
+	cDone chan error
 	// cTargets is used to signal when the target list has changed
 	cTargets chan struct{}
 	// runtimeConfig stores the latest runtime configuration for reapplication
@@ -69,7 +70,7 @@ func New(cfg *config.Config) *Sparrow {
 		controller: NewChecksController(dbase, m),
 		cRuntime:   make(chan runtime.Config, 1),
 		cErr:       make(chan error, 1),
-		cDone:      make(chan struct{}, 1),
+		cDone:      make(chan error, 1),
 		cTargets:   make(chan struct{}, 1),
 		shutOnce:   sync.Once{},
 	}
@@ -119,6 +120,9 @@ func (s *Sparrow) Run(ctx context.Context) error {
 		s.cErr <- s.controller.Run(ctx)
 	}()
 
+	// cause records the first component error that made the sparrow stop.
+	// Cancellation by the caller is a normal shutdown, so it is not recorded.
+	var cause error
 	for {
 		select {
 		// New runtime configuration available
@@ -141,13 +145,16 @@ func (s *Sparrow) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			s.shutdown(ctx)
 		case err := <-s.cErr:
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				log.Error("Non-recoverable error in sparrow component", "error", err)
+				if cause == nil {
+					cause = err
+				}
 				s.shutdown(ctx)
 			}
-		case <-s.cDone:
+		case err := <-s.cDone:
 			log.InfoContext(ctx, "Sparrow was shut down")
-			return fmt.Errorf("sparrow was shut down")
+			return errors.Join(cause, err)
 		}
 	}
 }
@@ -198,20 +205,18 @@ func (s *Sparrow) shutdown(ctx context.Context) {
 
 	s.shutOnce.Do(func() {
 		log.InfoContext(ctx, "Shutting down sparrow")
-		var sErrs ErrShutdown
+		var errTarMan error
 		if s.tarMan != nil {
-			sErrs.errTarMan = s.tarMan.Shutdown(ctx)
+			errTarMan = s.tarMan.Shutdown(ctx)
 		}
-		sErrs.errAPI = s.api.Shutdown(ctx)
-		sErrs.errMetrics = s.metrics.Shutdown(ctx)
+		err := errors.Join(errTarMan, s.api.Shutdown(ctx), s.metrics.Shutdown(ctx))
 		s.loader.Shutdown(ctx)
 		s.controller.Shutdown(ctx)
 
-		if sErrs.HasError() {
-			log.ErrorContext(ctx, "Failed to shutdown gracefully", "contextError", errC, "errors", sErrs)
+		if err != nil {
+			log.ErrorContext(ctx, "Failed to shutdown gracefully", "contextError", errC, "error", err)
+			err = fmt.Errorf("failed to shut down gracefully: %w", err)
 		}
-
-		// Signal that shutdown is complete
-		s.cDone <- struct{}{}
+		s.cDone <- err
 	})
 }
