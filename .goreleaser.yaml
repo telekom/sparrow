@@ -45,3 +45,9 @@ sboms:
     artifacts: archive
   - id: source
     artifacts: source
+# The curated CHANGELOG.md replaces the generated commit list.
+changelog:
+  disable: true
+release:
+  header: |
+    See the [changelog](https://github.com/telekom/sparrow/blob/{{ .Tag }}/CHANGELOG.md) for what changed in {{ .Tag }}.
