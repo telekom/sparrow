@@ -44,6 +44,12 @@ jobs:
         id: version
         run: echo "value=commit-$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
+      # Snapshot images carry a platform suffix; drop it for the scan and the end2end test.
+      - name: Tag snapshot container image
+        run: |
+          image=ghcr.io/${{ github.repository }}:${{ steps.version.outputs.value }}
+          docker tag "${image}-amd64" "$image"
+
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:

@@ -31,6 +31,8 @@ SPDX-License-Identifier: CC-BY-4.0
 
 * Optional instance metadata, exposed as the `sparrow_instance_info` metric
   ([#391][v0.6.0-391])
+* The container image is published for `linux/amd64` and `linux/arm64`, with an
+  SBOM attestation ([#556][v0.6.0-556])
 
 ### Bugfixes
 
@@ -65,6 +67,7 @@ SPDX-License-Identifier: CC-BY-4.0
 [v0.6.0-549]: https://github.com/telekom/sparrow/pull/549
 [v0.6.0-554]: https://github.com/telekom/sparrow/pull/554
 [v0.6.0-555]: https://github.com/telekom/sparrow/pull/555
+[v0.6.0-556]: https://github.com/telekom/sparrow/pull/556
 
 ## [v0.5.1](https://github.com/telekom/sparrow/releases/tag/v0.5.1) (2025-12-19)
 

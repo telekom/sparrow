@@ -5,7 +5,8 @@
 version: 2
 project_name: sparrow
 builds:
-  - env: [CGO_ENABLED=0]
+  - id: sparrow
+    env: [CGO_ENABLED=0]
     ldflags:
       - -s -w -X main.version={{ .Tag }}
       - -extldflags "-static"
@@ -14,22 +15,25 @@ builds:
     goarch:
       - amd64
       - arm64
-dockers:
-  - image_templates:
-      - "ghcr.io/telekom/sparrow:latest"
-      - "ghcr.io/telekom/sparrow:{{ .Tag }}"
-      - "ghcr.io/telekom/sparrow:v{{ .Major }}.{{ .Minor }}"
-      - "ghcr.io/telekom/sparrow:v{{ .Major }}"
-    dockerfile: Dockerfile
-    build_flag_templates:
-      - --label=org.opencontainers.image.title={{ .ProjectName }}
-      - --label=org.opencontainers.image.description={{ .ProjectName }}
-      - --label=org.opencontainers.image.url=https://caas.telekom.de
-      - --label=org.opencontainers.image.source=https://github.com/telekom/sparrow
-      - --label=org.opencontainers.image.version={{ .Version }}
-      - --label=org.opencontainers.image.created={{ .Timestamp }}
-      - --label=org.opencontainers.image.revision={{ .FullCommit }}
-      - --label=org.opencontainers.image.licenses="Apache 2.0"
+dockers_v2:
+  - ids:
+      - sparrow
+    images:
+      - ghcr.io/telekom/sparrow
+    tags:
+      - latest
+      - "{{ .Tag }}"
+      - "v{{ .Major }}.{{ .Minor }}"
+      - "v{{ .Major }}"
+    labels:
+      "org.opencontainers.image.title": "{{ .ProjectName }}"
+      "org.opencontainers.image.description": "{{ .ProjectName }}"
+      "org.opencontainers.image.url": "https://caas.telekom.de"
+      "org.opencontainers.image.source": "https://github.com/telekom/sparrow"
+      "org.opencontainers.image.version": "{{ .Version }}"
+      "org.opencontainers.image.created": "{{ .Timestamp }}"
+      "org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "org.opencontainers.image.licenses": "Apache-2.0"
 nfpms:
   - maintainer: CaaS <opensource@telekom.de>
     description: |-
