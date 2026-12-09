@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -205,22 +206,51 @@ func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime
 		}
 
 		hostWithoutPort := u.Hostname()
-		if hostWithoutPort == s.config.SparrowName {
+		if strings.EqualFold(hostWithoutPort, s.config.SparrowName) {
 			continue
 		}
 
-		if cfg.HasHealthCheck() && !slices.Contains(cfg.Health.Targets, u.String()) {
+		if cfg.HasHealthCheck() && !containsURL(cfg.Health.Targets, u) {
 			cfg.Health.Targets = append(cfg.Health.Targets, u.String())
 		}
-		if cfg.HasLatencyCheck() && !slices.Contains(cfg.Latency.Targets, u.String()) {
+		if cfg.HasLatencyCheck() && !containsURL(cfg.Latency.Targets, u) {
 			cfg.Latency.Targets = append(cfg.Latency.Targets, u.String())
 		}
-		if cfg.HasDNSCheck() && !slices.Contains(cfg.Dns.Targets, hostWithoutPort) {
+		if cfg.HasDNSCheck() && !containsHost(cfg.Dns.Targets, hostWithoutPort) {
 			cfg.Dns.Targets = append(cfg.Dns.Targets, hostWithoutPort)
 		}
 	}
 
 	return cfg
+}
+
+// containsURL reports whether urls contains a URL that points to the same place as u.
+func containsURL(urls []string, u *url.URL) bool {
+	want := normalizeURL(u)
+	return slices.ContainsFunc(urls, func(raw string) bool {
+		t, err := url.Parse(raw)
+		if err != nil {
+			return raw == u.String()
+		}
+		return normalizeURL(t) == want
+	})
+}
+
+// containsHost reports whether hosts contains host, ignoring case.
+func containsHost(hosts []string, host string) bool {
+	return slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, host) })
+}
+
+// normalizeURL returns u with a lowercase scheme and host, and "/" as the path if it is empty,
+// since neither changes where u points to.
+func normalizeURL(u *url.URL) string {
+	n := *u
+	n.Scheme = strings.ToLower(n.Scheme)
+	n.Host = strings.ToLower(n.Host)
+	if n.Path == "" && n.Opaque == "" {
+		n.Path = "/"
+	}
+	return n.String()
 }
 
 // shutdown shuts down the sparrow and all managed components gracefully.

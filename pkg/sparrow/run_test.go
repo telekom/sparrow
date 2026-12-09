@@ -279,6 +279,52 @@ func TestSparrow_enrichTargets(t *testing.T) {
 			},
 		},
 		{
+			name: "global target differing only in host case or root path - no duplicates",
+			config: runtime.Config{
+				Health:  &health.Config{Targets: []string{"https://probe-a.example/"}},
+				Latency: &latency.Config{Targets: []string{"HTTPS://probe-a.example"}},
+				Dns:     &dns.Config{Targets: []string{"probe-a.example"}},
+			},
+			globalTargets: []checks.GlobalTarget{
+				{Url: "https://Probe-A.example", LastSeen: now},
+			},
+			expected: runtime.Config{
+				Health:  &health.Config{Targets: []string{"https://probe-a.example/"}},
+				Latency: &latency.Config{Targets: []string{"HTTPS://probe-a.example"}},
+				Dns:     &dns.Config{Targets: []string{"probe-a.example"}},
+			},
+		},
+		{
+			name: "global target with a different path or port - added",
+			config: runtime.Config{
+				Health: &health.Config{Targets: []string{"https://probe-a.example/"}},
+			},
+			globalTargets: []checks.GlobalTarget{
+				{Url: "https://probe-a.example/health", LastSeen: now},
+				{Url: "https://probe-a.example:8443", LastSeen: now},
+			},
+			expected: runtime.Config{
+				Health: &health.Config{Targets: []string{
+					"https://probe-a.example/",
+					"https://probe-a.example/health",
+					"https://probe-a.example:8443",
+				}},
+			},
+		},
+		{
+			name: "global targets contains self with different case - do not add to config",
+			config: runtime.Config{
+				Health: &health.Config{Targets: []string{testTarget}},
+			},
+			globalTargets: append(gt, checks.GlobalTarget{
+				Url:      "https://Sparrow.com",
+				LastSeen: now,
+			}),
+			expected: runtime.Config{
+				Health: &health.Config{Targets: []string{testTarget}},
+			},
+		},
+		{
 			name: "global targets contains http and https - dns validation still works does not fail and splits off scheme",
 			config: runtime.Config{
 				Dns: &dns.Config{
