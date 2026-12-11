@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -538,13 +537,10 @@ func newMockCheck(name string) *checks.CheckMock {
 		},
 		RemoveLabelledMetricsFunc: nil,
 		RunFunc: func(ctx context.Context, cResult chan checks.ResultDTO) error {
-			slog.InfoContext(ctx, "Run called", "check", name)
 			return nil
 		},
-		SchemaFunc: nil,
-		ShutdownFunc: func() {
-			slog.Info("Shutdown called", "check", name)
-		},
+		SchemaFunc:       nil,
+		ShutdownFunc:     func() {},
 		UpdateConfigFunc: nil,
 	}
 }
