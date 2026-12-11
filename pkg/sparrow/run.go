@@ -206,6 +206,7 @@ func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime
 		}
 
 		hostWithoutPort := u.Hostname()
+		// Registrations are keyed by DNS name; ports do not distinguish instances.
 		if strings.EqualFold(hostWithoutPort, s.config.SparrowName) {
 			continue
 		}
@@ -224,7 +225,7 @@ func (s *Sparrow) enrichTargets(ctx context.Context, cfg runtime.Config) runtime
 	return cfg
 }
 
-// containsURL reports whether urls contains a URL that points to the same place as u.
+// containsURL compares URLs using normalizeURL without changing stored targets.
 func containsURL(urls []string, u *url.URL) bool {
 	want := normalizeURL(u)
 	return slices.ContainsFunc(urls, func(raw string) bool {
@@ -241,8 +242,8 @@ func containsHost(hosts []string, host string) bool {
 	return slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, host) })
 }
 
-// normalizeURL returns u with a lowercase scheme and host, and "/" as the path if it is empty,
-// since neither changes where u points to.
+// normalizeURL folds scheme and host case and supplies a missing root slash.
+// Explicit ports, trailing dots, and non-root paths are preserved.
 func normalizeURL(u *url.URL) string {
 	n := *u
 	n.Scheme = strings.ToLower(n.Scheme)

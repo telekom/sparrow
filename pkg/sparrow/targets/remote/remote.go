@@ -5,11 +5,8 @@
 package remote
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 
 	"github.com/telekom/sparrow/pkg/checks"
 )
@@ -36,21 +33,9 @@ type File struct {
 	Name          string
 }
 
-// Serialize serializes the file to a byte slice. The branch is used to determine the branch to commit to
-// The serialized file is base64 encoded.
-func (f *File) Serialize(branch string) (b []byte, err error) {
+// Serialize uses GitLab's default text encoding for file content.
+func (f *File) Serialize(branch string) ([]byte, error) {
 	content, err := json.Marshal(f.Content)
-	if err != nil {
-		return nil, err
-	}
-
-	// base64 encode the content
-	enc := base64.NewEncoder(base64.StdEncoding, bytes.NewBuffer(content))
-	_, err = enc.Write(content)
-	defer func() {
-		err = errors.Join(err, enc.Close())
-	}()
-
 	if err != nil {
 		return nil, err
 	}
