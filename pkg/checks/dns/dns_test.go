@@ -14,6 +14,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"github.com/telekom/sparrow/internal/helper"
 	"github.com/telekom/sparrow/pkg/checks"
 	"github.com/telekom/sparrow/pkg/checks/health"
 
@@ -370,6 +371,98 @@ func TestDNS_check_CreatesResolverWithConfiguredTimeout(t *testing.T) {
 	d.check(t.Context())
 
 	assert.Equal(t, []time.Duration{timeout, timeout}, got)
+}
+
+func TestDNS_check_LookupTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	parentDeadline, _ := ctx.Deadline()
+	var lookupDeadline time.Time
+	d := NewCheck().(*DNS)
+	d.newResolver = staticResolver(&ResolverMock{
+		LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
+			lookupDeadline, _ = ctx.Deadline()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+	require.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleURL}, Timeout: 10 * time.Millisecond}))
+
+	results := d.check(ctx)
+
+	assert.True(t, lookupDeadline.Before(parentDeadline), "the lookup must have its own shorter deadline")
+	assert.NotNil(t, results[exampleURL].Error)
+	assert.NoError(t, ctx.Err(), "the parent context should still be active")
+}
+
+func TestDNS_check_ParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var lookupErr error
+	d := NewCheck().(*DNS)
+	d.newResolver = staticResolver(&ResolverMock{
+		LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
+			<-ctx.Done()
+			lookupErr = ctx.Err()
+			return nil, lookupErr
+		},
+	})
+	require.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleURL}, Timeout: time.Hour}))
+
+	d.check(ctx)
+
+	assert.ErrorIs(t, lookupErr, context.Canceled)
+}
+
+func TestDNS_check_ZeroTimeoutPreservesParentDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	parentDeadline, _ := ctx.Deadline()
+	var lookupDeadline time.Time
+	d := NewCheck().(*DNS)
+	d.newResolver = staticResolver(&ResolverMock{
+		LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
+			lookupDeadline, _ = ctx.Deadline()
+			return []string{exampleIP}, nil
+		},
+	})
+	require.NoError(t, d.UpdateConfig(&Config{Targets: []string{exampleURL}}))
+
+	results := d.check(ctx)
+
+	assert.Equal(t, parentDeadline, lookupDeadline)
+	assert.Nil(t, results[exampleURL].Error)
+}
+
+func TestDNS_check_RetryGetsFreshTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var lookupCount int
+	var retryErr error
+	d := NewCheck().(*DNS)
+	d.newResolver = staticResolver(&ResolverMock{
+		LookupHostFunc: func(ctx context.Context, addr string) ([]string, error) {
+			lookupCount++
+			if lookupCount == 1 {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			retryErr = ctx.Err()
+			return []string{exampleIP}, retryErr
+		},
+	})
+	require.NoError(t, d.UpdateConfig(&Config{
+		Targets: []string{exampleURL},
+		Timeout: 10 * time.Millisecond,
+		Retry:   helper.RetryConfig{Count: 1},
+	}))
+
+	results := d.check(ctx)
+
+	assert.Equal(t, 2, lookupCount)
+	assert.NoError(t, retryErr)
+	assert.Nil(t, results[exampleURL].Error)
+	assert.Equal(t, []string{exampleIP}, results[exampleURL].Resolved)
 }
 
 func stringPointer(s string) *string {

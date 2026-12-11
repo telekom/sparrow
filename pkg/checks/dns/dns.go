@@ -178,6 +178,11 @@ func (d *DNS) check(ctx context.Context) map[string]result {
 		lo := log.With("target", target)
 
 		getDNSRetry := helper.Retry(func(ctx context.Context) error {
+			if cfg.Timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
+				defer cancel()
+			}
 			res, err := getDNS(ctx, client, target)
 			mu.Lock()
 			defer mu.Unlock()
