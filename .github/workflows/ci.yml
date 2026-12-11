@@ -32,6 +32,10 @@ jobs:
       - name: Install syft for sbom generation
         uses: anchore/sbom-action/download-syft@v0.24.4
 
+      - name: Get image repository
+        id: image
+        run: echo "repository=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       - name: Build snapshot artifacts
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -39,6 +43,7 @@ jobs:
           args: release --snapshot --clean --config .goreleaser-ci.yaml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPARROW_IMAGE_REPOSITORY: ${{ steps.image.outputs.repository }}
 
       - name: Get Version
         id: version
@@ -47,13 +52,13 @@ jobs:
       # Snapshot images carry a platform suffix; drop it for the scan and the end2end test.
       - name: Tag snapshot container image
         run: |
-          image=ghcr.io/${{ github.repository }}:${{ steps.version.outputs.value }}
+          image=${{ steps.image.outputs.repository }}:${{ steps.version.outputs.value }}
           docker tag "${image}-amd64" "$image"
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: "ghcr.io/${{ github.repository }}:${{ steps.version.outputs.value }}"
+          image-ref: "${{ steps.image.outputs.repository }}:${{ steps.version.outputs.value }}"
           format: "sarif"
           output: "trivy-results.sarif"
 
@@ -71,10 +76,11 @@ jobs:
 
       - name: Push snapshot container image
         run: |
-          docker push ghcr.io/${{ github.repository }}:${{ steps.version.outputs.value }}
+          docker push ${{ steps.image.outputs.repository }}:${{ steps.version.outputs.value }}
 
 
   helm:
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repo

@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Changelog
 
-## [v0.6.0](https://github.com/telekom/sparrow/releases/tag/v0.6.0) (2026-12-09)
+## [v0.6.0](https://github.com/telekom/sparrow/releases/tag/v0.6.0) (Unreleased)
 
 ### Breaking changes
 
@@ -46,9 +46,19 @@ SPDX-License-Identifier: CC-BY-4.0
   still running for them don't recreate their metrics ([#544][v0.6.0-544])
 * Overlapping DNS check runs no longer race on a shared resolver
   ([#554][v0.6.0-554])
+* The DNS timeout bounds each complete lookup attempt, including waiting for
+  a response. Parent cancellation still applies and zero keeps the parent
+  context's deadline ([#554][v0.6.0-554]).
+* API responses have the correct content type and encoding failures return
+  a clean 500 response instead of partial output ([#549][v0.6.0-549]).
 * Global targets that differ from a configured target only in host case or a
   trailing `/` are no longer checked twice, and deleting a registration no
   longer sends file content to GitLab ([#555][v0.6.0-555])
+* The target manager recognizes an existing registration case-insensitively,
+  consistently with the DNS-name identity used when enriching targets
+  ([#555][v0.6.0-555]).
+* Release candidates no longer move the stable container aliases or publish
+  the stable Helm chart ([#556][v0.6.0-556]).
 
 ### Maintenance
 
@@ -56,6 +66,8 @@ SPDX-License-Identifier: CC-BY-4.0
   `go.yaml.in/yaml/v4` ([#548][v0.6.0-548], [#549][v0.6.0-549])
 * The GitHub release links to this changelog below the generated release
   notes
+* Command help displays boolean flag values explicitly, for example
+  `-h, --help[=true|false]`, following the pflag update ([#549][v0.6.0-549]).
 
 [v0.6.0-391]: https://github.com/telekom/sparrow/pull/391
 [v0.6.0-541]: https://github.com/telekom/sparrow/pull/541

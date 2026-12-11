@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# Built through GoReleaser, which supplies linux/<arch>/sparrow in the build context.
 # The prep stage only produces platform-independent files, so it runs natively
 # instead of under emulation for each target platform.
 FROM --platform=$BUILDPLATFORM alpine:3.25 AS prep
