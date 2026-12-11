@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,6 +170,70 @@ func chiRequest(r *http.Request, value string) *http.Request {
 
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 	return r
+}
+
+func TestSparrow_handleCheckMetrics_ContentType(t *testing.T) {
+	s := &Sparrow{db: testDb()}
+	w := httptest.NewRecorder()
+	r := chiRequest(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/metrics/alpha", http.NoBody), "alpha")
+
+	s.handleCheckMetrics(w, r)
+
+	response := w.Result()
+	t.Cleanup(func() { _ = response.Body.Close() })
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Equal(t, applicationJSON, response.Header.Get("Content-Type"))
+}
+
+func TestSparrow_handleCheckMetrics_EncodingFailure(t *testing.T) {
+	s := &Sparrow{db: db.NewInMemory()}
+	s.db.Save(checks.ResultDTO{Name: "alpha", Result: &checks.Result{Data: responseEncodingFailure{}}})
+	w := httptest.NewRecorder()
+	r := chiRequest(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/metrics/alpha", http.NoBody), "alpha")
+
+	s.handleCheckMetrics(w, r)
+
+	assertErrorResponse(t, w)
+}
+
+func TestSparrow_handleOpenAPI_EncodingFailure(t *testing.T) {
+	info := oapiBoilerplate.Info
+	oapiBoilerplate.Info = &openapi3.Info{
+		Extensions: map[string]any{"x-encoding-failure": responseEncodingFailure{}},
+	}
+	t.Cleanup(func() { oapiBoilerplate.Info = info })
+
+	for _, accept := range []string{applicationJSON, "text/yaml"} {
+		t.Run(accept, func(t *testing.T) {
+			s := &Sparrow{controller: &ChecksController{checks: runtime.Checks{}}}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/openapi", http.NoBody)
+			r.Header.Set("Accept", accept)
+
+			s.handleOpenAPI(w, r)
+
+			assertErrorResponse(t, w)
+		})
+	}
+}
+
+func assertErrorResponse(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	response := w.Result()
+	t.Cleanup(func() { _ = response.Body.Close() })
+	assert.Equal(t, http.StatusInternalServerError, response.StatusCode)
+	assert.Equal(t, "text/plain; charset=utf-8", response.Header.Get("Content-Type"))
+	assert.Equal(t, http.StatusText(http.StatusInternalServerError)+"\n", w.Body.String())
+}
+
+type responseEncodingFailure struct{}
+
+func (responseEncodingFailure) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("response encoding failed")
+}
+
+func (responseEncodingFailure) MarshalYAML() (any, error) {
+	return nil, errors.New("response encoding failed")
 }
 
 func testDb() *db.InMemory {
