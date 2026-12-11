@@ -12,10 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/telekom/sparrow/pkg/checks/health"
 	"github.com/telekom/sparrow/pkg/checks/runtime"
 	"github.com/telekom/sparrow/pkg/config/test"
-	"gopkg.in/yaml.v3"
 )
 
 func TestNewFileLoader(t *testing.T) {
@@ -112,6 +113,26 @@ func TestFileLoader_getRuntimeConfig(t *testing.T) {
 		want    runtime.Config
 		wantErr bool
 	}{
+		{
+			name: "valid configuration with durations",
+			config: LoaderConfig{
+				File: FileLoaderConfig{Path: "test/data/config.yaml"},
+			},
+			want: runtime.Config{
+				Health: &health.Config{
+					Targets:  []string{"http://localhost:8080/health"},
+					Interval: time.Second,
+					Timeout:  time.Second,
+				},
+			},
+		},
+		{
+			name: "invalid duration",
+			config: LoaderConfig{
+				File: FileLoaderConfig{Path: "test/data/invalid-duration.yaml"},
+			},
+			wantErr: true,
+		},
 		{
 			name: "Invalid File Path",
 			config: LoaderConfig{
