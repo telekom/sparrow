@@ -53,12 +53,15 @@ jobs:
         helm version
     - name: Get Image Tag
       id: version
-      run: echo "value=commit-$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+      run: |
+        echo "value=commit-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+        echo "repository=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
     - name: Install Sparrow
       run: |
         helm upgrade -i sparrow \
           --atomic \
           --timeout 300s \
+          --set image.repository=${{ steps.version.outputs.repository }} \
           --set image.tag=${{ steps.version.outputs.value }}  \
           --set sparrowConfig.name=the-sparrow.com \
           --set sparrowConfig.loader.type=file \
