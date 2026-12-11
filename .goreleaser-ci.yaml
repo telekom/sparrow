@@ -21,12 +21,14 @@ dockers_v2:
   - ids:
       - sparrow
     images:
-      - ghcr.io/telekom/sparrow
+      - '{{ envOrDefault "SPARROW_IMAGE_REPOSITORY" "ghcr.io/telekom/sparrow" }}'
     tags:
       - "{{ .Version }}"
     # The end2end test only deploys the amd64 image.
     platforms:
       - linux/amd64
+    # Loaded snapshots must also work with classic Docker image stores.
+    sbom: false
     labels:
       "org.opencontainers.image.title": "{{ .ProjectName }}"
       "org.opencontainers.image.description": "This is a pre-release version. Do not use this in production!"

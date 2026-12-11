@@ -21,10 +21,10 @@ dockers_v2:
     images:
       - ghcr.io/telekom/sparrow
     tags:
-      - latest
       - "{{ .Tag }}"
-      - "v{{ .Major }}.{{ .Minor }}"
-      - "v{{ .Major }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}{{ end }}"
     labels:
       "org.opencontainers.image.title": "{{ .ProjectName }}"
       "org.opencontainers.image.description": "{{ .ProjectName }}"
@@ -53,6 +53,8 @@ sboms:
 changelog:
   use: github-native
 release:
+  prerelease: auto
+  make_latest: "{{ not .Prerelease }}"
   footer: |
     ## Changelog
 
