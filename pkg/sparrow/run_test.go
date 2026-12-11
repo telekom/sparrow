@@ -7,10 +7,13 @@ package sparrow
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/telekom/sparrow/pkg/api"
 	"github.com/telekom/sparrow/pkg/checks"
 	"github.com/telekom/sparrow/pkg/checks/dns"
@@ -279,6 +282,62 @@ func TestSparrow_enrichTargets(t *testing.T) {
 			},
 		},
 		{
+			name: "global target differing only in host case or root path - no duplicates",
+			config: runtime.Config{
+				Health:  &health.Config{Targets: []string{"https://probe-a.example/"}},
+				Latency: &latency.Config{Targets: []string{"HTTPS://probe-a.example"}},
+				Dns:     &dns.Config{Targets: []string{"probe-a.example"}},
+			},
+			globalTargets: []checks.GlobalTarget{
+				{Url: "https://Probe-A.example", LastSeen: now},
+			},
+			expected: runtime.Config{
+				Health:  &health.Config{Targets: []string{"https://probe-a.example/"}},
+				Latency: &latency.Config{Targets: []string{"HTTPS://probe-a.example"}},
+				Dns:     &dns.Config{Targets: []string{"probe-a.example"}},
+			},
+		},
+		{
+			name: "global target with a different path or port - added",
+			config: runtime.Config{
+				Health: &health.Config{Targets: []string{"https://probe-a.example/"}},
+			},
+			globalTargets: []checks.GlobalTarget{
+				{Url: "https://probe-a.example/health", LastSeen: now},
+				{Url: "https://probe-a.example:8443", LastSeen: now},
+			},
+			expected: runtime.Config{
+				Health: &health.Config{Targets: []string{
+					"https://probe-a.example/",
+					"https://probe-a.example/health",
+					"https://probe-a.example:8443",
+				}},
+			},
+		},
+		{
+			name: "global targets contains self with different case - do not add to config",
+			config: runtime.Config{
+				Health: &health.Config{Targets: []string{testTarget}},
+			},
+			globalTargets: append(gt, checks.GlobalTarget{
+				Url:      "https://Sparrow.com",
+				LastSeen: now,
+			}),
+			expected: runtime.Config{
+				Health: &health.Config{Targets: []string{testTarget}},
+			},
+		},
+		{
+			name: "self identity uses the DNS name even on another port",
+			config: runtime.Config{
+				Health: &health.Config{Targets: []string{testTarget}},
+			},
+			globalTargets: []checks.GlobalTarget{{Url: "https://sparrow.com:8443", LastSeen: now}},
+			expected: runtime.Config{
+				Health: &health.Config{Targets: []string{testTarget}},
+			},
+		},
+		{
 			name: "global targets contains http and https - dns validation still works does not fail and splits off scheme",
 			config: runtime.Config{
 				Dns: &dns.Config{
@@ -333,6 +392,33 @@ func TestSparrow_enrichTargets(t *testing.T) {
 			}
 			got := s.enrichTargets(context.Background(), tt.config)
 			assert.Equal(t, tt.expected, got)
+		})
+	}
+}
+
+func Test_containsURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		other string
+		match bool
+	}{
+		{name: "identical", other: "https://probe.example/", match: true},
+		{name: "scheme and host case", other: "HTTPS://Probe.Example/", match: true},
+		{name: "missing root slash", other: "https://probe.example", match: true},
+		{name: "explicit default port", other: "https://probe.example:443/"},
+		{name: "trailing hostname dot", other: "https://probe.example./"},
+		{name: "another port", other: "https://probe.example:8443/"},
+		{name: "another path", other: "https://probe.example/health"},
+		{name: "another scheme", other: "http://probe.example/"},
+		{name: "query", other: "https://probe.example/?check=health"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, err := url.Parse(tt.other)
+			require.NoError(t, err)
+			original := u.String()
+			assert.Equal(t, tt.match, containsURL([]string{"https://probe.example/"}, u))
+			assert.Equal(t, original, u.String(), "normalization must not rewrite the caller's URL")
 		})
 	}
 }

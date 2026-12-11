@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -255,7 +257,8 @@ func (t *manager) refreshTargets(ctx context.Context) error {
 	foundSelf := false
 	// filter unhealthy targets - this may be removed in the future
 	for _, target := range targets {
-		if !registered && target.Url == fmt.Sprintf("%s://%s", t.cfg.Scheme, t.name) {
+		targetURL, err := url.Parse(target.Url)
+		if !registered && err == nil && strings.EqualFold(targetURL.Hostname(), t.name) {
 			log.DebugContext(ctx, "Found self as global target", "lastSeenMinsAgo", time.Since(target.LastSeen).Minutes())
 			foundSelf = true
 		}

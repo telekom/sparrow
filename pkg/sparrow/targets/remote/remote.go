@@ -5,11 +5,8 @@
 package remote
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 
 	"github.com/telekom/sparrow/pkg/checks"
 )
@@ -36,44 +33,48 @@ type File struct {
 	Name          string
 }
 
-// Serialize serializes the file to a byte slice. The branch is used to determine the branch to commit to
-// The serialized file is base64 encoded.
-func (f *File) Serialize(branch string) (b []byte, err error) {
+// Serialize uses GitLab's default text encoding for file content.
+func (f *File) Serialize(branch string) ([]byte, error) {
 	content, err := json.Marshal(f.Content)
 	if err != nil {
 		return nil, err
 	}
 
-	// base64 encode the content
-	enc := base64.NewEncoder(base64.StdEncoding, bytes.NewBuffer(content))
-	_, err = enc.Write(content)
-	defer func() {
-		err = errors.Join(err, enc.Close())
-	}()
-
-	if err != nil {
-		return nil, err
-	}
-
 	return json.Marshal(commitPayload{
-		Branch:        branch,
-		AuthorEmail:   f.AuthorEmail,
-		AuthorName:    f.AuthorName,
-		Content:       string(content),
-		CommitMessage: f.CommitMessage,
+		commitInfo: f.commitInfo(branch),
+		Content:    string(content),
 	})
 }
 
-// commitPayload is the request body for creating, updating, or deleting a file.
-type commitPayload struct {
+// SerializeDelete serializes the request body for deleting the file from the given branch.
+func (f *File) SerializeDelete(branch string) ([]byte, error) {
+	return json.Marshal(f.commitInfo(branch))
+}
+
+func (f *File) commitInfo(branch string) commitInfo {
+	return commitInfo{
+		Branch:        branch,
+		AuthorEmail:   f.AuthorEmail,
+		AuthorName:    f.AuthorName,
+		CommitMessage: f.CommitMessage,
+	}
+}
+
+// commitInfo is the part of the request body that every commit needs. Deletions send only this.
+type commitInfo struct {
 	Branch string `json:"branch"`
 	// The author fields are omitted when empty so GitLab uses the token owner. With signed
 	// web commits, GitLab rejects any other author:
 	// https://docs.gitlab.com/user/project/repository/signed_commits/web_commits/#commits-created-using-rest-api
 	AuthorEmail   string `json:"author_email,omitempty"`
 	AuthorName    string `json:"author_name,omitempty"`
-	Content       string `json:"content"`
 	CommitMessage string `json:"commit_message"`
+}
+
+// commitPayload is the request body for creating or updating a file.
+type commitPayload struct {
+	commitInfo
+	Content string `json:"content"`
 }
 
 // SetFileName sets the filename of the File
