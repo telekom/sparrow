@@ -380,7 +380,7 @@ func (c *client) DeleteFile(ctx context.Context, file remote.File) error { //nol
 		return err
 	}
 	n := url.PathEscape(file.Name)
-	b, err := file.Serialize(branch)
+	b, err := file.SerializeDelete(branch)
 	if err != nil {
 		log.ErrorContext(ctx, "Failed to create request", "error", err)
 		return err

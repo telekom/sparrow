@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/telekom/sparrow/pkg/checks"
 	"github.com/telekom/sparrow/pkg/sparrow/targets/remote"
 	remotemock "github.com/telekom/sparrow/pkg/sparrow/targets/remote/test"
@@ -220,6 +223,38 @@ func Test_gitlabTargetManager_refreshTargets_No_Threshold(t *testing.T) {
 			if gtm.registered != tt.expectedRegisteredAfter {
 				t.Fatalf("expected registered to be %v, got %v", tt.expectedRegisteredAfter, gtm.registered)
 			}
+		})
+	}
+}
+
+func Test_manager_refreshTargets_SelfDiscovery(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		self bool
+	}{
+		{name: "same name", url: "https://sparrow.com", self: true},
+		{name: "host case", url: "https://Sparrow.com", self: true},
+		{name: "root slash", url: "https://sparrow.com/", self: true},
+		{name: "same name on another port", url: "https://sparrow.com:8443", self: true},
+		{name: "different name", url: "https://other.example.com"},
+		{name: "name is only a prefix", url: "https://sparrow.com.other.example.com"},
+		{name: "invalid URL", url: "https://sparrow.com:invalid"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			interactor := remotemock.New([]checks.GlobalTarget{{Url: tt.url, LastSeen: time.Now()}})
+			m := &manager{
+				name:       "sparrow.com",
+				cfg:        General{Scheme: "https"},
+				interactor: interactor,
+				metrics:    newMetrics(),
+			}
+
+			require.NoError(t, m.refreshTargets(t.Context()))
+			assert.Equal(t, tt.self, m.registered)
+			require.NoError(t, m.register(t.Context()))
+			assert.Equal(t, !tt.self, interactor.PostFileCalled(), "an existing registration must not be recreated")
 		})
 	}
 }
