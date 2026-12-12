@@ -12,10 +12,11 @@ import (
 	"net/http"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/telekom/sparrow/internal/helper"
 	"github.com/telekom/sparrow/internal/logger"
 	"github.com/telekom/sparrow/pkg/checks/runtime"
-	"gopkg.in/yaml.v3"
 )
 
 type HttpLoader struct {

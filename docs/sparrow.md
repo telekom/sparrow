@@ -10,8 +10,8 @@ The check results are exposed via an API.
 ### Options
 
 ```
-  -c, --config string   config file (default is $HOME/.sparrow.yaml)
-  -h, --help            help for sparrow
+  -c, --config string       config file (default is $HOME/.sparrow.yaml)
+  -h, --help[=true|false]   help for sparrow
 ```
 
 ### SEE ALSO

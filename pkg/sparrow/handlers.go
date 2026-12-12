@@ -5,17 +5,18 @@
 package sparrow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.yaml.in/yaml/v4"
+
 	"github.com/telekom/sparrow/internal/logger"
 	"github.com/telekom/sparrow/pkg/api"
-	"gopkg.in/yaml.v3"
 )
 
 type encoder interface {
@@ -66,25 +67,27 @@ func (s *Sparrow) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 
 	mime := r.Header.Get("Accept")
 
+	var body bytes.Buffer
 	var marshaler encoder
+	contentType := "text/yaml"
 	switch mime {
 	case applicationJSON:
-		marshaler = json.NewEncoder(w)
-		w.Header().Add("Content-Type", applicationJSON)
+		marshaler = json.NewEncoder(&body)
+		contentType = applicationJSON
 	default:
-		marshaler = yaml.NewEncoder(w)
-		w.Header().Add("Content-Type", "text/yaml")
+		marshaler = yaml.NewEncoder(&body)
 	}
 
 	err = marshaler.Encode(oapi)
 	if err != nil {
 		log.Error("failed to marshal openapi", "error", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		_, err = w.Write([]byte(http.StatusText(http.StatusInternalServerError)))
-		if err != nil {
-			log.Error("Failed to write response", "error", err)
-		}
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	if _, err := w.Write(body.Bytes()); err != nil {
+		log.Error("Failed to write response", "error", err)
 	}
 }
 
@@ -109,17 +112,17 @@ func (s *Sparrow) handleCheckMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	enc := json.NewEncoder(w)
+	var body bytes.Buffer
+	enc := json.NewEncoder(&body)
 	enc.SetIndent("", "  ")
 
 	if err := enc.Encode(res); err != nil {
 		log.Error("failed to encode response", "error", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		_, err = w.Write([]byte(http.StatusText(http.StatusInternalServerError)))
-		if err != nil {
-			log.Error("Failed to write response", "error", err)
-		}
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Add("Content-Type", applicationJSON)
+	w.Header().Set("Content-Type", applicationJSON)
+	if _, err := w.Write(body.Bytes()); err != nil {
+		log.Error("Failed to write response", "error", err)
+	}
 }
