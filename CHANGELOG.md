@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Changelog
 
-## [v0.6.0](https://github.com/telekom/sparrow/releases/tag/v0.6.0) (Unreleased)
+## [v0.6.0](https://github.com/telekom/sparrow/releases/tag/v0.6.0) (2026-12-14)
 
 ### Breaking changes
 
