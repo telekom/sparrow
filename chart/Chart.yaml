@@ -8,8 +8,8 @@ description: A Helm chart to install Sparrow
 type: application
 keywords:
   - monitoring
-version: 0.0.6
-appVersion: "v0.5.1"
+version: 0.0.7
+appVersion: "v0.6.0"
 sources:
   - https://github.com/telekom/sparrow
 maintainers:

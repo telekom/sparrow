@@ -2,7 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-FROM alpine:3.25 as prep
+# Built through GoReleaser, which supplies linux/<arch>/sparrow in the build context.
+# The prep stage only produces platform-independent files, so it runs natively
+# instead of under emulation for each target platform.
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS prep
 
 RUN apk add --no-cache ca-certificates
 RUN adduser \
@@ -14,9 +17,10 @@ RUN adduser \
 
 
 FROM scratch
+ARG TARGETPLATFORM
 COPY --from=prep /etc/passwd /etc/passwd
 COPY --from=prep /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY sparrow ./
+COPY ${TARGETPLATFORM}/sparrow ./
 
 USER sparrow
 
