@@ -121,4 +121,16 @@ jobs:
 
       - name: Push helm package
         run: |
-          helm push $(ls ./chart/*.tgz| head -1) oci://ghcr.io/${{ github.repository_owner }}/charts
+          packages=(./chart/*.tgz)
+          chart=${packages[0]}
+          registry="oci://ghcr.io/${{ github.repository_owner }}/charts"
+
+          # GHCR can briefly return 404 when Helm tags a newly uploaded manifest.
+          for delay in 10 30; do
+            if helm push "$chart" "$registry"; then
+              exit 0
+            fi
+            echo "::warning::Helm chart push failed; retrying in ${delay}s"
+            sleep "$delay"
+          done
+          helm push "$chart" "$registry"

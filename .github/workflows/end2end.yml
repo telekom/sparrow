@@ -19,7 +19,7 @@ jobs:
       uses: debianmaster/actions-k3s@master
       id: k3s
       with:
-        version: 'v1.26.9-k3s1'
+        version: 'v1.37.4-k3s1'
     - name: Check Cluster
       run: |
         kubectl get nodes
